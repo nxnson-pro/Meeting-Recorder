@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 hound = { workspace = true }
 sha2 = "0.10"
+strsim.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"], optional = true }

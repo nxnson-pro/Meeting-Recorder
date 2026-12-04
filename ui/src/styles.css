@@ -63,3 +63,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .error { background: #e5484d; color: white; padding: 8px 24px; cursor: pointer; }
 .error-text { color: #e5484d; }
 .check { display: flex; align-items: center; gap: 6px; }
+.glossary { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(128,128,128,.35); background: transparent; color: inherit; resize: vertical; }
+.settings .row { display: flex; align-items: center; gap: 10px; margin: 8px 0 10px; }
+.check { align-items: flex-start; }
+.check input { margin-top: 3px; }

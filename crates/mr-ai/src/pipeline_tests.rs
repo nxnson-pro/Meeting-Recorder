@@ -47,15 +47,17 @@ struct ScriptedTranscriber {
     texts: Vec<&'static str>,
     calls: usize,
     slice_lens_ms: Vec<usize>,
+    contexts: Vec<String>,
 }
 impl ScriptedTranscriber {
     fn new(texts: &[&'static str]) -> Self {
-        Self { texts: texts.to_vec(), calls: 0, slice_lens_ms: Vec::new() }
+        Self { texts: texts.to_vec(), calls: 0, slice_lens_ms: Vec::new(), contexts: Vec::new() }
     }
 }
 impl Transcriber for ScriptedTranscriber {
-    fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<RawSegment>> {
+    fn transcribe(&mut self, pcm: &[f32], context: &str) -> Result<Vec<RawSegment>> {
         self.slice_lens_ms.push(pcm.len() / SAMPLES_PER_MS);
+        self.contexts.push(context.to_owned());
         let regions = EnergyVad.voiced_regions(pcm)?;
         let mut out = Vec::new();
         for (a, b) in regions {
@@ -171,4 +173,25 @@ fn unreadable_audio_is_an_error() {
     let mut t = ScriptedTranscriber::new(&[]);
     let r = transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |_, _| {});
     assert!(matches!(r, Err(AiError::Audio { .. })));
+}
+
+#[test]
+fn previous_chunk_text_is_passed_as_context_per_track() {
+    let dir = tempfile::tempdir().unwrap();
+    // two chunks on the mic track (long silence between), one on the system track
+    wav(dir.path(), "mic.wav", 200, &[(1_000, 80_000), (120_000, 190_000)]);
+    wav(dir.path(), "system.wav", 10, &[(1_000, 3_000)]);
+    let mut t = ScriptedTranscriber::new(&["chúng ta bàn về Kubernetes", "tiếp tục phần deploy", "câu của người khác"]);
+    transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |_, _| {}).unwrap();
+    assert_eq!(t.contexts.len(), 3, "{:?}", t.contexts);
+    assert_eq!(t.contexts[0], "");
+    assert_eq!(t.contexts[1], "chúng ta bàn về Kubernetes");
+    assert_eq!(t.contexts[2], "", "context must not leak across tracks");
+}
+
+#[test]
+fn tail_words_cuts_at_a_word_boundary() {
+    assert_eq!(crate::tail_words("  ngắn  ", 200), "ngắn");
+    assert_eq!(crate::tail_words("một hai ba bốn", 6), "ba bốn");
+    assert_eq!(crate::tail_words("abcdefgh", 3), "fgh");
 }

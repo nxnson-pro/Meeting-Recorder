@@ -1,0 +1,128 @@
+//! User settings that change how meetings are processed, stored as JSON in the app data
+//! folder. Read once at start, saved atomically on every change.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+/// Longest glossary kept (the whisper prompt uses only its first ~400 characters).
+pub const MAX_GLOSSARY_CHARS: usize = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// Names, products and terms that occur in meetings, comma separated.
+    pub glossary: String,
+    /// Proofread the transcript with the local LLM before the note is written.
+    pub correct_transcript: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { glossary: String::new(), correct_transcript: true }
+    }
+}
+
+impl Settings {
+    /// Line breaks become ", ", other control characters are dropped, length is capped.
+    fn sanitized(mut self) -> Self {
+        let mut out = String::new();
+        for part in self.glossary.split(['\n', '\r']).map(str::trim).filter(|p| !p.is_empty()) {
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.extend(part.chars().filter(|c| !c.is_control()));
+        }
+        self.glossary = out.chars().take(MAX_GLOSSARY_CHARS).collect::<String>().trim().to_owned();
+        self
+    }
+}
+
+pub struct SettingsStore {
+    path: PathBuf,
+    current: Mutex<Settings>,
+}
+
+impl SettingsStore {
+    /// A missing or unreadable file gives the defaults.
+    pub fn load(path: PathBuf) -> Self {
+        let current = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+            .map(Settings::sanitized)
+            .unwrap_or_default();
+        Self { path, current: Mutex::new(current) }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.current.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn set(&self, new: Settings) -> Result<Settings, String> {
+        let new = new.sanitized();
+        save(&self.path, &new)?;
+        if let Ok(mut s) = self.current.lock() {
+            *s = new.clone();
+        }
+        Ok(new)
+    }
+}
+
+fn save(path: &Path, settings: &Settings) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_settings(store: State<'_, SettingsStore>) -> Result<Settings, String> {
+    Ok(store.get())
+}
+
+/// Returns the settings as saved (sanitized), so the UI shows what is really used.
+#[tauri::command]
+pub async fn set_settings(store: State<'_, SettingsStore>, settings: Settings) -> Result<Settings, String> {
+    store.set(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults_and_set_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = SettingsStore::load(path.clone());
+        assert_eq!(store.get(), Settings::default());
+        assert!(store.get().correct_transcript);
+        let saved = store
+            .set(Settings { glossary: " Minh\nKubernetes \r\n\n QA\u{7}, iOS ".into(), correct_transcript: false })
+            .unwrap();
+        assert_eq!(saved.glossary, "Minh, Kubernetes, QA, iOS");
+        assert_eq!(SettingsStore::load(path).get(), saved);
+    }
+
+    #[test]
+    fn glossary_is_capped_and_bad_file_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{not json").unwrap();
+        let store = SettingsStore::load(path);
+        assert_eq!(store.get(), Settings::default());
+        let saved = store.set(Settings { glossary: "ă".repeat(5000), correct_transcript: true }).unwrap();
+        assert_eq!(saved.glossary.chars().count(), MAX_GLOSSARY_CHARS);
+    }
+
+    #[test]
+    fn old_file_without_new_fields_keeps_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"glossary":"Lan"}"#).unwrap();
+        assert!(s.correct_transcript);
+    }
+}

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Local};
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
 use mr_ai::ollama::{ChatModel, OllamaClient, DEFAULT_MODEL, DEFAULT_PORT};
+use mr_ai::correct::correct_meeting;
 use mr_ai::summary::summarize_meeting;
 use mr_ai::pipeline::transcribe_meeting;
 use mr_ai::whisper::{SileroVad, WhisperOptions, WhisperTranscriber};
@@ -16,6 +17,8 @@ use mr_core::mapreduce::MapResult;
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use mr_core::note::MeetingNote;
 use tauri::{AppHandle, Manager};
+
+use crate::settings::SettingsStore;
 
 use crate::controller::Shared;
 use crate::recording::{read_meta, write_meta};
@@ -150,7 +153,9 @@ fn transcribe(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId, meta:
     let dir = root.join(id.as_str());
     let result = (|| -> mr_ai::Result<()> {
         let mut vad = SileroVad::load(&locate(models, &SILERO_VAD)?)?;
-        let mut whisper = WhisperTranscriber::load(&locate(models, &WHISPER_TURBO_Q5)?, WhisperOptions::default())?;
+        let settings = app.state::<SettingsStore>().get();
+        let options = WhisperOptions { initial_prompt: settings.glossary, ..WhisperOptions::default() };
+        let mut whisper = WhisperTranscriber::load(&locate(models, &WHISPER_TURBO_Q5)?, options)?;
         let mut last_written = 0;
         let progress_meta = meta.clone();
         transcribe_meeting(&dir, meta.sync_offset_ms, &mut whisper, &mut vad, &mut |done, total| {
@@ -201,12 +206,22 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
     let result = (|| -> mr_ai::Result<String> {
         let mut client = OllamaClient::new(DEFAULT_MODEL, DEFAULT_PORT)?;
         ensure_ollama(&client)?;
+        let dir = root.join(id.as_str());
+        let settings = app.state::<SettingsStore>().get();
+        if settings.correct_transcript {
+            // Proofreading is a bonus: if it fails the note is still made from the raw text.
+            match correct_meeting(&dir, &settings.glossary, &mut client, &mut |_, _| {}) {
+                Ok(stats) => eprintln!("transcript correction for {}: {stats:?}", id.as_str()),
+                Err(e @ mr_ai::AiError::LlmUnavailable(_)) => return Err(e),
+                Err(e) => eprintln!("transcript correction failed for {}: {e}", id.as_str()),
+            }
+        }
         let duration_ms = meta
             .ended_at
             .map(|e| (e - meta.started_at).num_milliseconds().max(0) as u64)
             .unwrap_or(0);
         let note = MeetingNote { title: meta.title.clone(), started_at: meta.started_at, duration_ms, summary: MapResult::default() };
-        summarize_meeting(&root.join(id.as_str()), note, &mut client, &mut |_, _| {})?;
+        summarize_meeting(&dir, note, &mut client, &mut |_, _| {})?;
         Ok(client.model_name().to_owned())
     })();
 

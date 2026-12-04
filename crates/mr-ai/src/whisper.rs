@@ -17,15 +17,21 @@ pub struct WhisperOptions {
     /// ISO code ("vi", "en") or None for auto-detect per chunk. "vi" handles mixed
     /// Vietnamese/English well; auto may flip a whole chunk to the wrong language.
     pub language: Option<String>,
-    /// Domain terms to bias recognition (names, products, acronyms).
+    /// Domain terms to bias recognition (names, products, acronyms), from the user's glossary.
     pub initial_prompt: String,
     pub threads: i32,
+    /// Beam search width; 1 = greedy (fastest). 5 is clearly more accurate on Vietnamese
+    /// diacritics at roughly 1.5–2× the time.
+    pub beam_size: i32,
 }
+
+/// whisper's prompt window is ~224 tokens; keep glossary + context well inside it.
+pub const MAX_GLOSSARY_CHARS: usize = 400;
 
 impl Default for WhisperOptions {
     fn default() -> Self {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        Self { language: Some("vi".into()), initial_prompt: String::new(), threads: cores.min(8) as i32 }
+        Self { language: Some("vi".into()), initial_prompt: String::new(), threads: cores.min(8) as i32, beam_size: 5 }
     }
 }
 
@@ -48,8 +54,13 @@ impl WhisperTranscriber {
 }
 
 impl Transcriber for WhisperTranscriber {
-    fn transcribe(&mut self, pcm_16k: &[f32]) -> Result<Vec<RawSegment>> {
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    fn transcribe(&mut self, pcm_16k: &[f32], context: &str) -> Result<Vec<RawSegment>> {
+        let strategy = if self.options.beam_size > 1 {
+            SamplingStrategy::BeamSearch { beam_size: self.options.beam_size, patience: -1.0 }
+        } else {
+            SamplingStrategy::Greedy { best_of: 1 }
+        };
+        let mut params = FullParams::new(strategy);
         params.set_n_threads(self.options.threads);
         params.set_language(self.options.language.as_deref());
         params.set_translate(false);
@@ -59,8 +70,9 @@ impl Transcriber for WhisperTranscriber {
         params.set_print_realtime(false);
         params.set_print_special(false);
         params.set_print_timestamps(false);
-        if !self.options.initial_prompt.is_empty() {
-            params.set_initial_prompt(&self.options.initial_prompt);
+        let prompt = build_prompt(&self.options.initial_prompt, context);
+        if !prompt.is_empty() {
+            params.set_initial_prompt(&prompt);
         }
         self.state.full(params, pcm_16k).map_err(|e| AiError::Whisper(e.to_string()))?;
 
@@ -122,6 +134,34 @@ impl VoiceDetector for SileroVad {
     }
 }
 
+/// Glossary first (capped), then the preceding speech. whisper reads the prompt as text
+/// that came before the audio, so it continues in the same spelling and style.
+pub fn build_prompt(glossary: &str, context: &str) -> String {
+    let glossary = glossary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let glossary: String = glossary.chars().take(MAX_GLOSSARY_CHARS).collect();
+    let context = crate::tail_words(context, crate::CONTEXT_CHARS);
+    match (glossary.is_empty(), context.is_empty()) {
+        (true, _) => context.to_owned(),
+        (false, true) => glossary,
+        (false, false) => format!("{glossary}. {context}"),
+    }
+}
+
 fn centis_to_ms(t: i64) -> Millis {
     Millis::try_from(t.max(0)).unwrap_or(0).saturating_mul(10)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_combines_glossary_and_context() {
+        assert_eq!(build_prompt("", ""), "");
+        assert_eq!(build_prompt("anh Minh,\n chị Lan", ""), "anh Minh, chị Lan");
+        assert_eq!(build_prompt("", "vừa nói xong"), "vừa nói xong");
+        assert_eq!(build_prompt("Kubernetes", "deploy thứ sáu"), "Kubernetes. deploy thứ sáu");
+        let long = "từ ".repeat(500);
+        assert!(build_prompt(&long, "").chars().count() <= MAX_GLOSSARY_CHARS);
+    }
 }

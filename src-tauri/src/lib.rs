@@ -7,6 +7,7 @@ mod jobs;
 mod models;
 mod recording;
 mod retention;
+mod settings;
 mod tray;
 mod ui;
 
@@ -71,6 +72,8 @@ pub fn run() {
             commands::download_models,
             commands::get_autostart,
             commands::set_autostart,
+            settings::get_settings,
+            settings::set_settings,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -80,6 +83,7 @@ pub fn run() {
             let root = data.join("meetings");
             app.manage(Shared::new(root.clone()));
             app.manage(models::Downloader::default());
+            app.manage(settings::SettingsStore::load(data.join("settings.json")));
             retention::spawn(root.clone(), data.join("retention-last-run.txt"));
             app.manage(jobs::JobQueue::start(app.handle().clone(), root, data.join("models")));
             tray::create(app.handle())?;

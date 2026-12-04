@@ -35,6 +35,8 @@ pub struct MeetingRow {
     progress: Option<u32>,
     has_note: bool,
     has_transcript: bool,
+    /// transcript.raw.txt exists (the transcript was proofread by the LLM).
+    has_raw: bool,
     /// mic.wav or system.wav still exists (retention may have moved them to the Trash).
     has_audio: bool,
     can_rerun: bool,
@@ -67,6 +69,7 @@ fn row(root: &Path, meta: &MeetingMeta, id: &MeetingId, busy: bool) -> MeetingRo
         progress,
         has_note: meeting_file(root, id, FileKind::Note).exists(),
         has_transcript: meeting_file(root, id, FileKind::TranscriptTxt).exists(),
+        has_raw: root.join(id.as_str()).join(mr_ai::correct::RAW_TXT).exists(),
         has_audio: has_audio(root, id),
         can_rerun: !busy && !matches!(meta.status, JobStatus::Recording),
     }
@@ -94,16 +97,19 @@ pub async fn list_meetings(shared: State<'_, Shared>, jobs: State<'_, JobQueue>)
     Ok(rows)
 }
 
-/// "note" → note.md, "transcript" → transcript.txt. Empty string if not created yet.
+/// "note" → note.md, "transcript" → transcript.txt, "raw" → the transcript before AI
+/// proofreading. Empty string if not created yet.
 #[tauri::command]
 pub async fn read_meeting_text(shared: State<'_, Shared>, id: String, kind: String) -> Result<String, String> {
     let id = parse_id(&id)?;
-    let kind = match kind.as_str() {
-        "note" => FileKind::Note,
-        "transcript" => FileKind::TranscriptTxt,
+    let root = shared.meetings_root();
+    let path = match kind.as_str() {
+        "note" => meeting_file(&root, &id, FileKind::Note),
+        "transcript" => meeting_file(&root, &id, FileKind::TranscriptTxt),
+        // fixed file name inside the validated meeting folder
+        "raw" => root.join(id.as_str()).join(mr_ai::correct::RAW_TXT),
         _ => return Err("loại file không hợp lệ".into()),
     };
-    let path = meeting_file(&shared.meetings_root(), &id, kind);
     match std::fs::metadata(&path) {
         Err(_) => Ok(String::new()),
         Ok(m) if m.len() > MAX_TEXT_BYTES => Err("file quá lớn để hiển thị".into()),

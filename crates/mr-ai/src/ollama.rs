@@ -18,7 +18,8 @@ use crate::{AiError, Result};
 /// The only model the app sends meeting content to.
 pub const DEFAULT_MODEL: &str = "qwen2.5:7b-instruct";
 /// Models allowed in settings (the summary prompts are tuned for these).
-pub const ALLOWED_MODELS: &[&str] = &["qwen2.5:7b-instruct", "qwen2.5:14b-instruct", "qwen2.5:3b-instruct"];
+/// Only Apache-2.0 sizes: qwen2.5 3B is under a research-only licence.
+pub const ALLOWED_MODELS: &[&str] = &["qwen2.5:7b-instruct", "qwen2.5:14b-instruct"];
 pub const DEFAULT_PORT: u16 = 11434;
 
 /// Upper bound on the HTTP response we accept (JSON envelope around the model output).

@@ -13,6 +13,7 @@ type MeetingRow = {
   progress: number | null;
   hasNote: boolean;
   hasTranscript: boolean;
+  hasRaw: boolean;
   hasAudio: boolean;
   canRerun: boolean;
 };
@@ -129,7 +130,7 @@ function MeetingDetail({
   onChanged: () => void;
   onError: (e: string) => void;
 }) {
-  const [view, setView] = useState<"note" | "transcript">(meeting.hasNote ? "note" : "transcript");
+  const [view, setView] = useState<"note" | "transcript" | "raw">(meeting.hasNote ? "note" : "transcript");
   const [text, setText] = useState<string>("");
   const reloadKey = `${meeting.state}-${meeting.hasNote}-${meeting.hasTranscript}`;
 
@@ -195,11 +196,20 @@ function MeetingDetail({
         <button className={view === "transcript" ? "tab active" : "tab"} onClick={() => setView("transcript")}>
           Transcript
         </button>
+        {meeting.hasRaw && (
+          <button
+            className={view === "raw" ? "tab active" : "tab"}
+            onClick={() => setView("raw")}
+            title="Transcript trước khi AI sửa chính tả"
+          >
+            Bản gốc
+          </button>
+        )}
       </div>
       <div className="doc">
         {text === "" ? (
           <p className="placeholder">
-            {view === "note" ? "Chưa có ghi chú." : "Chưa có transcript."}
+            {view === "note" ? "Chưa có ghi chú." : view === "raw" ? "Không có bản gốc." : "Chưa có transcript."}
             {busy && " Đang xử lý…"}
           </p>
         ) : view === "note" ? (
@@ -213,6 +223,76 @@ function MeetingDetail({
         )}
       </div>
     </div>
+  );
+}
+
+type AppSettings = { glossary: string; correctTranscript: boolean };
+
+function AccuracySettings({ onError }: { onError: (e: string) => void }) {
+  const [saved, setSaved] = useState<AppSettings | null>(null);
+  const [glossary, setGlossary] = useState("");
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    invoke<AppSettings>("get_settings")
+      .then((s) => {
+        setSaved(s);
+        setGlossary(s.glossary);
+      })
+      .catch((e) => onError(String(e)));
+  }, [onError]);
+
+  const save = (next: AppSettings) =>
+    invoke<AppSettings>("set_settings", { settings: next })
+      .then((s) => {
+        setSaved(s);
+        setGlossary(s.glossary);
+        setNote("Đã lưu. Áp dụng cho các cuộc họp xử lý từ bây giờ.");
+      })
+      .catch((e) => onError(String(e)));
+
+  if (!saved) return null;
+  return (
+    <section>
+      <h2>Độ chính xác transcript</h2>
+      <p className="muted">
+        Từ điển: tên người, tên dự án, sản phẩm, thuật ngữ hay xuất hiện trong cuộc họp (cách nhau bằng dấu phẩy hoặc
+        xuống dòng). Whisper dùng nó để nghe đúng hơn, AI dùng nó khi sửa chính tả.
+      </p>
+      <textarea
+        className="glossary"
+        rows={4}
+        maxLength={1000}
+        placeholder="Ví dụ: Minh, chị Lan, Kubernetes, sprint review, pull request, QA, FPT Smart Cloud"
+        value={glossary}
+        onChange={(e) => {
+          setGlossary(e.target.value);
+          setNote("");
+        }}
+      />
+      <div className="row">
+        <button
+          className="primary"
+          disabled={glossary === saved.glossary}
+          onClick={() => save({ ...saved, glossary })}
+        >
+          Lưu từ điển
+        </button>
+        {note && <span className="muted">{note}</span>}
+      </div>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={saved.correctTranscript}
+          onChange={(e) => save({ ...saved, glossary: saved.glossary, correctTranscript: e.target.checked })}
+        />{" "}
+        AI sửa chính tả, dấu câu và từ nghe nhầm trong transcript (bản gốc vẫn được giữ, xem ở tab “Bản gốc”)
+      </label>
+      <p className="muted">
+        Nhận dạng giọng nói dùng beam search và ngữ cảnh câu trước để chính xác hơn (chậm hơn khoảng 1,5–2 lần so với
+        trước).
+      </p>
+    </section>
   );
 }
 
@@ -282,6 +362,7 @@ function Settings({ onError }: { onError: (e: string) => void }) {
           </>
         )}
       </section>
+      <AccuracySettings onError={onError} />
       <section>
         <h2>Khởi động</h2>
         <label className="check">

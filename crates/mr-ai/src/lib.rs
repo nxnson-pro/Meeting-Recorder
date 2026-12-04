@@ -6,6 +6,7 @@
 //! - [`pipeline`]: two 16 kHz tracks → labelled, de-echoed transcript files.
 
 mod error;
+pub mod correct;
 pub mod models;
 pub mod ollama;
 pub mod summary;
@@ -25,7 +26,31 @@ pub const SAMPLES_PER_MS: usize = 16;
 
 /// Speech-to-text on 16 kHz mono f32 audio. Timestamps are relative to the slice start.
 pub trait Transcriber {
-    fn transcribe(&mut self, pcm_16k: &[f32]) -> Result<Vec<RawSegment>>;
+    /// `context` = text spoken just before this slice (same speaker track), used as a hint
+    /// so sentences cut at a chunk border, names and spellings stay consistent.
+    fn transcribe(&mut self, pcm_16k: &[f32], context: &str) -> Result<Vec<RawSegment>>;
+}
+
+/// Characters of previous text passed as context to the next chunk.
+pub const CONTEXT_CHARS: usize = 200;
+
+/// The last `max_chars` characters of `text`, starting at a word boundary.
+pub fn tail_words(text: &str, max_chars: usize) -> &str {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text;
+    }
+    let start = text.char_indices().nth(count - max_chars).map(|(i, _)| i).unwrap_or(0);
+    let tail = &text[start..];
+    // Already at a word start: keep it whole.
+    if text[..start].ends_with(char::is_whitespace) {
+        return tail;
+    }
+    match tail.find(char::is_whitespace) {
+        Some(ws) if ws + 1 < tail.len() => tail[ws..].trim_start(),
+        _ => tail,
+    }
 }
 
 /// Finds speech regions `(start_ms, end_ms)` in 16 kHz mono audio, sorted, non-overlapping.
