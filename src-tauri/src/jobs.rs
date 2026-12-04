@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local};
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
@@ -23,6 +23,8 @@ use crate::ui;
 /// Handle to the worker (managed by Tauri).
 pub struct JobQueue {
     tx: Mutex<Sender<MeetingId>>,
+    /// Meeting the worker is processing right now.
+    busy: Arc<Mutex<Option<String>>>,
 }
 
 impl JobQueue {
@@ -32,21 +34,36 @@ impl JobQueue {
         for id in pending_meetings(&meetings_root) {
             let _ = tx.send(id);
         }
+        let busy = Arc::new(Mutex::new(None));
+        let worker_busy = Arc::clone(&busy);
         std::thread::Builder::new()
             .name("jobs".into())
             .spawn(move || {
                 for id in rx {
+                    set_busy(&worker_busy, Some(id.as_str().to_owned()));
                     process(&app, &meetings_root, &models_dir, &id);
+                    set_busy(&worker_busy, None);
                 }
             })
             .expect("failed to spawn job thread");
-        Self { tx: Mutex::new(tx) }
+        Self { tx: Mutex::new(tx), busy }
+    }
+
+    /// Id of the meeting being processed, if any.
+    pub fn busy(&self) -> Option<String> {
+        self.busy.lock().ok().and_then(|b| b.clone())
     }
 
     pub fn enqueue(&self, id: MeetingId) {
         if let Ok(tx) = self.tx.lock() {
             let _ = tx.send(id);
         }
+    }
+}
+
+fn set_busy(busy: &Mutex<Option<String>>, value: Option<String>) {
+    if let Ok(mut b) = busy.lock() {
+        *b = value;
     }
 }
 

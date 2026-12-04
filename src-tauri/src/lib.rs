@@ -1,7 +1,10 @@
-//! Meeting Recorder menu-bar app: watches Teams, asks consent, records mic + Teams audio.
+//! Meeting Recorder menu-bar app: watches Teams, asks consent, records mic + Teams audio,
+//! then transcribes and summarises locally. A history window lists past meetings.
 
+mod commands;
 mod controller;
 mod jobs;
+mod models;
 mod recording;
 mod tray;
 mod ui;
@@ -50,7 +53,16 @@ fn spawn_detector_loop(app: AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![consent_answer])
+        .invoke_handler(tauri::generate_handler![
+            consent_answer,
+            commands::list_meetings,
+            commands::read_meeting_text,
+            commands::open_meeting_folder,
+            commands::rerun_meeting,
+            commands::retry_meeting,
+            commands::ai_status,
+            commands::download_models,
+        ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -58,6 +70,7 @@ pub fn run() {
             let data = app.path().app_data_dir()?;
             let root = data.join("meetings");
             app.manage(Shared::new(root.clone()));
+            app.manage(models::Downloader::default());
             app.manage(jobs::JobQueue::start(app.handle().clone(), root, data.join("models")));
             tray::create(app.handle())?;
             spawn_detector_loop(app.handle().clone());
@@ -65,12 +78,12 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building Meeting Recorder")
-        .run(|_app, event| {
-            // Tray-only app: closing the consent window must not quit.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                if code.is_none() {
-                    api.prevent_exit();
-                }
-            }
+        .run(|app, event| match event {
+            // Tray-only app: closing a window must not quit.
+            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            // Opening the app again (Finder, Launchpad, Spotlight) shows the history window.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => ui::show_main(app),
+            _ => {}
         });
 }

@@ -38,6 +38,32 @@ pub fn close_consent(app: &AppHandle) {
     }
 }
 
+const MAIN_LABEL: &str = "main";
+
+/// History/settings window; reused if already open.
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN_LABEL) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let url = WebviewUrl::App("index.html?view=main".into());
+    let built = WebviewWindowBuilder::new(app, MAIN_LABEL, url)
+        .title("Meeting Recorder")
+        .inner_size(1000.0, 680.0)
+        .min_inner_size(760.0, 480.0)
+        .center()
+        .focused(true)
+        .build();
+    match built {
+        Ok(w) => {
+            let _ = w.set_focus();
+        }
+        Err(e) => eprintln!("cannot open main window: {e}"),
+    }
+}
+
 pub fn notify(app: &AppHandle, title: &str, body: &str) {
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         eprintln!("notification failed: {e}");

@@ -21,11 +21,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Đang theo dõi Teams…", false, None::<&str>)?;
     let start = MenuItem::with_id(app, "start", "Bắt đầu ghi âm", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "Dừng ghi âm", false, None::<&str>)?;
+    let history = MenuItem::with_id(app, "history", "Lịch sử cuộc họp…", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Mở thư mục bản ghi", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Thoát Meeting Recorder", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&status, &PredefinedMenuItem::separator(app)?, &start, &stop, &PredefinedMenuItem::separator(app)?, &open, &quit],
+        &[&status, &PredefinedMenuItem::separator(app)?, &start, &stop, &PredefinedMenuItem::separator(app)?, &history, &open, &quit],
     )?;
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
@@ -39,7 +40,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             match event.id.as_ref() {
                 "start" => dispatch_async(app, Event::ManualStart { at_ms: shared.now_ms() }),
                 "stop" => dispatch_async(app, Event::ManualStop { at_ms: shared.now_ms() }),
-                "open" => open_folder(&shared.meetings_root()),
+                "history" => crate::ui::show_main(app),
+                "open" => {
+                    let root = shared.meetings_root();
+                    let _ = std::fs::create_dir_all(&root);
+                    let _ = crate::commands::reveal(&root);
+                }
                 "quit" => {
                     if shared.is_recording() {
                         dispatch(app, Event::ManualStop { at_ms: shared.now_ms() });
@@ -71,9 +77,4 @@ pub fn refresh(app: &AppHandle, elapsed: Option<u64>) {
         let title = elapsed.map(|s| format!("● {:02}:{:02}", s / 60, s % 60));
         let _ = tray.set_title(title);
     }
-}
-
-fn open_folder(path: &std::path::Path) {
-    let _ = std::fs::create_dir_all(path);
-    let _ = std::process::Command::new("open").arg(path).spawn();
 }

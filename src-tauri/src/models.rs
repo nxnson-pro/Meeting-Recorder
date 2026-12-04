@@ -1,0 +1,98 @@
+//! One-click download of the pinned speech models (the only network access of the app,
+//! and only when the user asks). Uses the system `curl` (HTTPS only), then checks size
+//! and SHA-256 before the file is moved into place.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use mr_ai::models::{locate, verify_sha256, ModelSpec, SILERO_VAD, WHISPER_TURBO_Q5};
+
+#[derive(Default)]
+struct State {
+    /// Partial file being written and the expected total.
+    current: Option<(PathBuf, u64)>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Downloader {
+    state: Arc<Mutex<State>>,
+}
+
+impl Downloader {
+    /// (bytes so far, total) for the file being downloaded.
+    pub fn progress(&self) -> Option<(u64, u64)> {
+        let s = self.state.lock().ok()?;
+        let (path, total) = s.current.as_ref()?;
+        Some((std::fs::metadata(path).map(|m| m.len()).unwrap_or(0), *total))
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.state.lock().ok()?.error.clone()
+    }
+
+    pub fn start(&self, dir: PathBuf) -> Result<(), String> {
+        {
+            let mut s = self.state.lock().map_err(|_| "lock")?;
+            if s.current.is_some() {
+                return Err("đang tải".into());
+            }
+            s.error = None;
+            // mark busy right away so a double click cannot start two downloads
+            s.current = Some((dir.join(".pending"), WHISPER_TURBO_Q5.size_bytes));
+        }
+        let state = Arc::clone(&self.state);
+        std::thread::spawn(move || {
+            let result = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    for spec in [SILERO_VAD, WHISPER_TURBO_Q5] {
+                        if locate(&dir, &spec).is_err() {
+                            fetch(&dir, &spec, &state)?;
+                        }
+                    }
+                    Ok(())
+                });
+            if let Ok(mut s) = state.lock() {
+                s.current = None;
+                s.error = result.err();
+            }
+        });
+        Ok(())
+    }
+}
+
+fn fetch(dir: &Path, spec: &ModelSpec, state: &Mutex<State>) -> Result<(), String> {
+    let tmp = dir.join(format!("{}.part", spec.file_name));
+    let _ = std::fs::remove_file(&tmp);
+    if let Ok(mut s) = state.lock() {
+        s.current = Some((tmp.clone(), spec.size_bytes));
+    }
+    let status = Command::new(curl())
+        .args(["--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5"])
+        .args(["--connect-timeout", "20", "--output"])
+        .arg(&tmp)
+        .arg(spec.url)
+        .status()
+        .map_err(|e| format!("không chạy được curl: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("tải {} thất bại (mạng?)", spec.file_name));
+    }
+    let ok = std::fs::metadata(&tmp).map(|m| m.len() == spec.size_bytes).unwrap_or(false)
+        && verify_sha256(&tmp, spec).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{} tải về bị sai checksum", spec.file_name));
+    }
+    std::fs::rename(&tmp, dir.join(spec.file_name)).map_err(|e| e.to_string())
+}
+
+fn curl() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "/usr/bin/curl"
+    }
+}

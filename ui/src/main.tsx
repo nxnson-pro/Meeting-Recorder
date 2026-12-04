@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ConsentPrompt } from "./ConsentPrompt";
+import { MainWindow } from "./MainWindow";
 import "./styles.css";
 
 // One bundle, several windows: the Rust side opens `index.html?view=<name>&...`.
@@ -11,6 +12,9 @@ function App() {
   if (view === "consent") {
     const promptId = Number(params.get("prompt"));
     return <ConsentPrompt promptId={promptId} />;
+  }
+  if (view === "main") {
+    return <MainWindow />;
   }
   return <p className="placeholder">Meeting Recorder đang chạy trên menu bar.</p>;
 }

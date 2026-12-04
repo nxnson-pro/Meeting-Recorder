@@ -23,3 +23,42 @@ button { border: 0; border-radius: 6px; padding: 6px 14px; font-size: 13px; curs
 button.primary { background: #e5484d; color: white; font-weight: 600; }
 button.secondary { background: #e5e5ea; color: #1d1d1f; }
 button:disabled { opacity: 0.6; cursor: default; }
+
+/* main window */
+.main { display: flex; height: 100vh; }
+.sidebar { width: 280px; flex-shrink: 0; border-right: 1px solid rgba(128,128,128,.25); display: flex; flex-direction: column; background: rgba(128,128,128,.06); }
+.tabs, .subtabs { display: flex; gap: 4px; padding: 10px; }
+.subtabs { padding: 0 24px 8px; }
+.tab { background: transparent; color: inherit; padding: 5px 10px; }
+.tab.active { background: rgba(128,128,128,.2); font-weight: 600; }
+.meeting-list { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; flex: 1; }
+.meeting { padding: 9px 10px; border-radius: 8px; margin-bottom: 2px; }
+.meeting:hover { background: rgba(128,128,128,.12); }
+.meeting.selected { background: rgba(229,72,77,.15); }
+.meeting-title { font-weight: 600; margin-bottom: 2px; }
+.meeting-meta { color: #8e8e93; font-size: 12px; }
+.empty { color: #8e8e93; padding: 12px; }
+.badge { display: inline-block; margin-top: 5px; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: rgba(128,128,128,.18); }
+.badge.done { background: rgba(48,164,108,.18); color: #30a46c; }
+.badge.failed { background: rgba(229,72,77,.18); color: #e5484d; }
+.badge.working, .badge.recording { background: rgba(255,178,36,.2); color: #c27c00; }
+.content { flex: 1; overflow-y: auto; position: relative; }
+.detail { display: flex; flex-direction: column; min-height: 100%; }
+.detail-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 16px; padding: 20px 24px 12px; align-items: flex-start; }
+.detail-header h1, .settings h1 { margin: 0 0 4px; font-size: 20px; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.actions button, .tab { white-space: nowrap; }
+.detail-header > div:first-child { min-width: 260px; flex: 1; }
+.doc { padding: 4px 24px 32px; user-select: text; -webkit-user-select: text; cursor: auto; }
+.markdown { line-height: 1.55; font-size: 14px; max-width: 820px; }
+.markdown h1 { font-size: 20px; } .markdown h2 { font-size: 16px; margin-top: 22px; }
+.markdown table { border-collapse: collapse; width: 100%; }
+.markdown th, .markdown td { border: 1px solid rgba(128,128,128,.3); padding: 5px 8px; text-align: left; }
+.transcript { white-space: pre-wrap; font-family: inherit; font-size: 13.5px; line-height: 1.6; margin: 0; }
+.settings { padding: 20px 24px; max-width: 720px; }
+.settings section { margin: 18px 0; padding-bottom: 14px; border-bottom: 1px solid rgba(128,128,128,.2); }
+.settings h2 { font-size: 14px; margin: 0 0 6px; }
+.muted { color: #8e8e93; user-select: text; -webkit-user-select: text; }
+.code { background: rgba(128,128,128,.15); padding: 6px 10px; border-radius: 6px; user-select: text; -webkit-user-select: text; }
+.error { background: #e5484d; color: white; padding: 8px 24px; cursor: pointer; }
+.error-text { color: #e5484d; }
