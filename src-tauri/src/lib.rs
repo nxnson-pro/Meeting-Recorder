@@ -46,6 +46,11 @@ fn spawn_detector_loop(app: AppHandle) {
                 at_ms: shared.now_ms(),
             };
             dispatch(&app, Event::Tick(snapshot));
+            if let Some(mode) = shared.recording_mode() {
+                let mic = mr_audio::MicSource::default_input_name();
+                let system = mr_platform::system_audio_signature(mode);
+                controller::device_poll(&app, mic, system);
+            }
             std::thread::sleep(POLL_INTERVAL);
         })
         .expect("failed to spawn detector thread");

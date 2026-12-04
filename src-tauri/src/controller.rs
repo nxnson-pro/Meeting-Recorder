@@ -50,6 +50,11 @@ impl Shared {
         self.lock().recording.is_some()
     }
 
+    /// Tap mode of the recording in progress, if any.
+    pub fn recording_mode(&self) -> Option<mr_platform::TapMode> {
+        self.lock().recording.as_ref().map(|r| r.mode)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Controller> {
         // A panic while holding the lock must not brick the app: keep using the state.
         self.controller.lock().unwrap_or_else(|p| p.into_inner())
@@ -153,5 +158,21 @@ fn apply(ctl: &mut Controller, shared: &Shared, action: Action, fx: &mut Vec<UiE
             fx.push(UiEffect::Notify("Cuộc họp đã kết thúc", "Đã dừng ghi âm tự động.".into()));
             None
         }
+    }
+}
+
+/// Device poll while recording: switches tracks whose device changed (see
+/// `recording::follow_devices`). Signatures are computed by the caller, outside the lock.
+pub fn device_poll(app: &AppHandle, mic_now: Option<String>, system_now: Option<String>) {
+    let shared = app.state::<Shared>();
+    let messages = {
+        let mut ctl = shared.lock();
+        match ctl.recording.as_mut() {
+            Some(active) => recording::follow_devices(active, mic_now, system_now),
+            None => Vec::new(),
+        }
+    };
+    if !messages.is_empty() {
+        ui::notify(app, "Đã chuyển thiết bị âm thanh", &messages.join("\n"));
     }
 }

@@ -10,7 +10,13 @@ use mr_core::detection::RecordingOrigin;
 use mr_core::job::{JobStatus, MeetingMeta, CURRENT_SCHEMA_VERSION};
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use mr_core::storage_layout::{meeting_dir_name, unique_dir_name};
-use mr_platform::{teams_activity, SystemAudioSource, TapMode};
+use mr_platform::{system_audio_signature, teams_activity, SystemAudioSource, TapMode};
+
+/// Track order in the recorder.
+const MIC_TRACK: usize = 0;
+const SYSTEM_TRACK: usize = 1;
+/// A new device must be seen this many polls in a row (1 s apart) before switching.
+const STABLE_POLLS: u8 = 2;
 
 /// A recording in progress.
 pub struct ActiveRecording {
@@ -18,6 +24,75 @@ pub struct ActiveRecording {
     meta: MeetingMeta,
     dir: PathBuf,
     pub started: Instant,
+    pub mode: TapMode,
+    mic_device: DeviceWatch,
+    system_device: DeviceWatch,
+}
+
+/// Follows one track's device: debounces changes of its signature.
+struct DeviceWatch {
+    current: Option<String>,
+    candidate: Option<String>,
+    seen: u8,
+}
+
+impl DeviceWatch {
+    fn new(current: Option<String>) -> Self {
+        Self { current, candidate: None, seen: 0 }
+    }
+
+    /// Feeds the signature polled now; returns it once a different one has been stable.
+    /// `None` (nothing to capture right now, e.g. Teams briefly without an audio client)
+    /// never triggers a switch.
+    fn poll(&mut self, now: Option<String>) -> Option<String> {
+        let Some(now) = now else {
+            self.candidate = None;
+            self.seen = 0;
+            return None;
+        };
+        if self.current.as_deref() == Some(now.as_str()) {
+            self.candidate = None;
+            self.seen = 0;
+            return None;
+        }
+        if self.candidate.as_deref() == Some(now.as_str()) {
+            self.seen = self.seen.saturating_add(1);
+        } else {
+            self.candidate = Some(now);
+            self.seen = 1;
+        }
+        if self.seen >= STABLE_POLLS {
+            self.seen = 0;
+            return self.candidate.take();
+        }
+        None
+    }
+}
+
+/// Switches a track to the current device when its device changed (headset plugged in or
+/// out, Teams moved to another speaker, Teams restarted its audio process). Returns
+/// messages for the user.
+pub fn follow_devices(active: &mut ActiveRecording, mic_now: Option<String>, system_now: Option<String>) -> Vec<String> {
+    let mut messages = Vec::new();
+    if let Some(sig) = active.mic_device.poll(mic_now) {
+        match active.recorder.swap_track(MIC_TRACK, Box::new(MicSource::default_device())) {
+            Ok(_) => {
+                messages.push(format!("Micro: {sig}"));
+                active.mic_device.current = Some(sig);
+            }
+            Err(e) => eprintln!("mic switch failed: {e}"),
+        }
+    }
+    if let Some(sig) = active.system_device.poll(system_now) {
+        match active.recorder.swap_track(SYSTEM_TRACK, Box::new(SystemAudioSource::new(active.mode))) {
+            Ok(_) => {
+                messages.push("Âm thanh cuộc họp: đã theo thiết bị phát mới".to_owned());
+                active.system_device.current = Some(sig);
+            }
+            Err(e) => eprintln!("system audio switch failed: {e}"),
+        }
+    }
+    messages
 }
 
 /// Creates `<root>/<YYYY-MM-DD_HHMMSS_slug>/`, writes meta.json (status Recording) and starts
@@ -56,6 +131,8 @@ pub fn start(root: &Path, origin: RecordingOrigin) -> Result<ActiveRecording, St
         Ok(a) if a.running => TapMode::Teams,
         _ => TapMode::SystemExceptSelf,
     };
+    let mic_device = DeviceWatch::new(MicSource::default_input_name());
+    let system_device = DeviceWatch::new(system_audio_signature(mode));
     let tracks: Vec<(Box<dyn AudioSource>, PathBuf)> = vec![
         (Box::new(MicSource::default_device()), meeting_file(root, &id, FileKind::Mic)),
         (Box::new(SystemAudioSource::new(mode)), meeting_file(root, &id, FileKind::System)),
@@ -69,7 +146,7 @@ pub fn start(root: &Path, origin: RecordingOrigin) -> Result<ActiveRecording, St
             return Err(format!("không bắt đầu ghi được: {e}"));
         }
     };
-    Ok(ActiveRecording { recorder, meta, dir, started: Instant::now() })
+    Ok(ActiveRecording { recorder, meta, dir, started: Instant::now(), mode, mic_device, system_device })
 }
 
 /// Stops both tracks, finalizes the WAVs and marks meta.json as Recorded.
@@ -114,4 +191,40 @@ pub fn read_meta(root: &Path, id: &MeetingId) -> Result<MeetingMeta, String> {
         return Err("meta.json id does not match its folder".into());
     }
     Ok(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeviceWatch;
+
+    fn s(v: &str) -> Option<String> {
+        Some(v.to_owned())
+    }
+
+    #[test]
+    fn switches_only_after_a_stable_change() {
+        let mut w = DeviceWatch::new(s("speakers"));
+        assert_eq!(w.poll(s("speakers")), None);
+        assert_eq!(w.poll(s("airpods")), None);
+        assert_eq!(w.poll(s("airpods")), s("airpods"));
+    }
+
+    #[test]
+    fn flapping_and_missing_values_do_not_switch() {
+        let mut w = DeviceWatch::new(s("a"));
+        assert_eq!(w.poll(s("b")), None);
+        assert_eq!(w.poll(s("a")), None);
+        assert_eq!(w.poll(s("b")), None);
+        assert_eq!(w.poll(None), None);
+        assert_eq!(w.poll(s("b")), None);
+        assert_eq!(w.poll(None), None);
+        assert_eq!(w.poll(None), None);
+    }
+
+    #[test]
+    fn unknown_start_device_is_adopted_when_it_appears() {
+        let mut w = DeviceWatch::new(None);
+        assert_eq!(w.poll(s("teams@speakers")), None);
+        assert_eq!(w.poll(s("teams@speakers")), s("teams@speakers"));
+    }
 }

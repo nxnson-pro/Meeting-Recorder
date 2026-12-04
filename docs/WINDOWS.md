@@ -9,6 +9,7 @@ Code đã có phần Windows nhưng **chưa được build hay chạy thử trê
 - Nhận biết cuộc gọi Teams: registry
   `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone`
   (`MSTeams_8wekyb3d8bbwe` hoặc `NonPackaged\…#Teams.exe` có `LastUsedTimeStop = 0`).
+- Đổi thiết bị giữa cuộc họp (cắm/rút tai nghe): app tự chuyển micro/loa mặc định mới, giữ đồng bộ thời gian.
 - Whisper chạy CPU (chưa bật CUDA/Vulkan), Ollama ở `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`.
 - `cargo check --target x86_64-pc-windows-msvc` qua cho `mr-core`, `mr-audio`, `mr-platform`.
 

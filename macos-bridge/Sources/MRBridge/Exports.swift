@@ -80,3 +80,30 @@ public func mr_teams_activity() -> Int32 {
     }
     return flags
 }
+
+/// What a tap started now in `mode` would capture: the tapped processes and the output device.
+/// When it differs from the running tap's (device switched, Teams restarted its audio client)
+/// the caller restarts the tap. Writes a NUL-terminated string; returns its length, 0 if
+/// there is nothing to tap (e.g. no Teams audio client right now), -1 on error.
+@_cdecl("mr_tap_signature")
+public func mr_tap_signature(_ mode: Int32, _ buf: UnsafeMutablePointer<CChar>?, _ len: Int) -> Int {
+    do {
+        let signature: String
+        switch mode {
+        case modeTeams:
+            let teams = try listAudioProcesses().filter { isTeamsBundle($0.bundleID) }.map(\.objectID)
+            // Same device choice as ProcessTapCapture.start.
+            guard let device = teams.lazy.flatMap({ deviceUIDs(ofProcess: $0, scope: kAudioObjectPropertyScopeOutput) }).first
+            else { return 0 }
+            signature = "teams:\(teams.sorted())@\(device)"
+        case modeSystem:
+            signature = "system@\(try defaultOutputDeviceUID())"
+        default:
+            return -1
+        }
+        writeError(signature, buf, len)
+        return min(signature.utf8.count, max(len - 1, 0))
+    } catch {
+        return -1
+    }
+}

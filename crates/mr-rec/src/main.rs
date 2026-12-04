@@ -1,6 +1,6 @@
 //! Dev CLI for Phase 2: records the mic and Teams (or whole-system) audio side by side.
 //!
-//!   mr-rec <out_dir> [seconds=20] [--system]
+//!   mr-rec <out_dir> [seconds=20] [--system] [--swap-after N]
 //!
 //! Writes `<out_dir>/mic.wav` and `<out_dir>/system.wav` (16 kHz mono 16-bit) and prints
 //! per-track stats plus the mic→system sync offset. Run it from the signed .app bundle
@@ -46,7 +46,13 @@ fn main() -> ExitCode {
         (Box::new(MicSource::default_device()), out_dir.join("mic.wav")),
         (Box::new(SystemAudioSource::new(mode)), out_dir.join("system.wav")),
     ];
-    let recorder = match Recorder::start(tracks) {
+    // --swap-after N: restart both sources at N s, as the app does on a device change.
+    let swap_after: Option<u64> = args
+        .iter()
+        .position(|a| a == "--swap-after")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok());
+    let mut recorder = match Recorder::start(tracks) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("could not start recording: {e}");
@@ -54,7 +60,15 @@ fn main() -> ExitCode {
         }
     };
     println!("recording {seconds} s ({mode:?}); native formats: {:?}", recorder.formats());
-    std::thread::sleep(Duration::from_secs(seconds));
+    match swap_after.filter(|&n| n < seconds) {
+        Some(n) => {
+            std::thread::sleep(Duration::from_secs(n));
+            println!("swap mic -> {:?}", recorder.swap_track(0, Box::new(MicSource::default_device())));
+            println!("swap system -> {:?}", recorder.swap_track(1, Box::new(SystemAudioSource::new(mode))));
+            std::thread::sleep(Duration::from_secs(seconds - n));
+        }
+        None => std::thread::sleep(Duration::from_secs(seconds)),
+    }
 
     match recorder.stop() {
         Ok(stats) => {

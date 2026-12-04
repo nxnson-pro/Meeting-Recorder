@@ -49,6 +49,11 @@ impl MicSource {
         src
     }
 
+    /// Name of the current default input device (used to notice device switches).
+    pub fn default_input_name() -> Option<String> {
+        cpal::default_host().default_input_device().as_ref().and_then(device_name)
+    }
+
     /// Names of the available input devices.
     pub fn input_device_names() -> Result<Vec<String>, AudioError> {
         let host = cpal::default_host();

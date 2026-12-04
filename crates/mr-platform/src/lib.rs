@@ -6,12 +6,12 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{teams_activity, ProcessTap, SystemAudioSource};
+pub use macos::{system_audio_signature, teams_activity, ProcessTap, SystemAudioSource};
 
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::{teams_activity, SystemAudioSource};
+pub use windows::{system_audio_signature, teams_activity, SystemAudioSource};
 
 /// What a process tap records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

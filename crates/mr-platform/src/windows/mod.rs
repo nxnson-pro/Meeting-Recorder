@@ -120,3 +120,9 @@ fn silent<T: SizedSample + Send + 'static>(
         )
         .map_err(|e| AudioError::Device(e.to_string()))
 }
+
+/// Identifies the device loopback would capture now (the default output's name).
+pub fn system_audio_signature(_mode: TapMode) -> Option<String> {
+    let device = cpal::default_host().default_output_device()?;
+    device.description().ok().map(|d| format!("output@{}", d.name()))
+}

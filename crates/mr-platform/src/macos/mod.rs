@@ -110,3 +110,20 @@ pub fn teams_activity() -> Result<TeamsActivity, PlatformError> {
         output_active: flags & ffi::TEAMS_OUTPUT != 0,
     })
 }
+
+/// Identifies what a tap in `mode` would capture right now (processes + output device);
+/// None if there is nothing to tap or Core Audio failed. See `mr_tap_signature`.
+pub fn system_audio_signature(mode: TapMode) -> Option<String> {
+    let raw_mode = match mode {
+        TapMode::Teams => ffi::MODE_TEAMS,
+        TapMode::SystemExceptSelf => ffi::MODE_SYSTEM,
+    };
+    let mut buf = [0 as std::ffi::c_char; 1024];
+    // SAFETY: buf is valid for its length; the bridge NUL-terminates within it.
+    let n = unsafe { ffi::mr_tap_signature(raw_mode, buf.as_mut_ptr(), buf.len()) };
+    if n <= 0 {
+        return None;
+    }
+    // SAFETY: NUL-terminated by the bridge.
+    Some(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+}

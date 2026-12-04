@@ -33,4 +33,6 @@ extern "C" {
     pub fn mr_tap_stop(handle: *mut c_void);
 
     pub fn mr_teams_activity() -> i32;
+
+    pub fn mr_tap_signature(mode: i32, buf: *mut c_char, len: usize) -> isize;
 }

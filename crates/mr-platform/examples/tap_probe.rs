@@ -8,6 +8,13 @@ fn main() {
     use std::sync::Arc;
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--signatures") {
+        use mr_platform::{system_audio_signature, TapMode};
+        println!("teams:  {:?}", system_audio_signature(TapMode::Teams));
+        println!("system: {:?}", system_audio_signature(TapMode::SystemExceptSelf));
+        println!("mic:    {:?}", mr_audio::MicSource::default_input_name());
+        return;
+    }
     let seconds: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
     let mode = if args.iter().any(|a| a == "--system") {
         mr_platform::TapMode::SystemExceptSelf
