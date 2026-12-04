@@ -21,3 +21,4 @@ chrono = { version = "0.4", features = ["clock", "serde"] }
 mr-core = { path = "../crates/mr-core" }
 mr-audio = { path = "../crates/mr-audio" }
 mr-platform = { path = "../crates/mr-platform" }
+mr-ai = { path = "../crates/mr-ai" }

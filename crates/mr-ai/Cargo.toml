@@ -1,0 +1,27 @@
+[package]
+name = "mr-ai"
+description = "Local AI for Meeting Recorder: whisper transcription (whisper-rs) and the transcription pipeline."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+default = ["whisper"]
+whisper = ["dep:whisper-rs"]
+
+[dependencies]
+mr-core = { path = "../mr-core" }
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hound = { workspace = true }
+sha2 = "0.10"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"], optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+whisper-rs = { version = "0.16", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

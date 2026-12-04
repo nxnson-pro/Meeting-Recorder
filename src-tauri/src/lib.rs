@@ -1,6 +1,7 @@
 //! Meeting Recorder menu-bar app: watches Teams, asks consent, records mic + Teams audio.
 
 mod controller;
+mod jobs;
 mod recording;
 mod tray;
 mod ui;
@@ -54,8 +55,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            let root = app.path().app_data_dir()?.join("meetings");
-            app.manage(Shared::new(root));
+            let data = app.path().app_data_dir()?;
+            let root = data.join("meetings");
+            app.manage(Shared::new(root.clone()));
+            app.manage(jobs::JobQueue::start(app.handle().clone(), root, data.join("models")));
             tray::create(app.handle())?;
             spawn_detector_loop(app.handle().clone());
             Ok(())

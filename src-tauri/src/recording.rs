@@ -89,10 +89,21 @@ pub fn stop(root: &Path, active: ActiveRecording) -> Result<PathBuf, String> {
 }
 
 /// Atomic write: temp file in the same folder, then rename over meta.json.
-fn write_meta(root: &Path, id: &MeetingId, meta: &MeetingMeta) -> Result<(), String> {
+pub fn write_meta(root: &Path, id: &MeetingId, meta: &MeetingMeta) -> Result<(), String> {
     let path = meeting_file(root, id, FileKind::Meta);
     let tmp = path.with_extension("json.tmp");
     let json = meta.to_json().map_err(|e| e.to_string())?;
     fs::write(&tmp, json).map_err(|e| format!("không ghi được meta.json: {e}"))?;
     fs::rename(&tmp, &path).map_err(|e| format!("không ghi được meta.json: {e}"))
+}
+
+/// Reads and validates meta.json (size-capped by `MeetingMeta::from_json`).
+pub fn read_meta(root: &Path, id: &MeetingId) -> Result<MeetingMeta, String> {
+    let path = meeting_file(root, id, FileKind::Meta);
+    let json = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let meta = MeetingMeta::from_json(&json).map_err(|e| e.to_string())?;
+    if meta.id != id.as_str() {
+        return Err("meta.json id does not match its folder".into());
+    }
+    Ok(meta)
 }

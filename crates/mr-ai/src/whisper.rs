@@ -1,0 +1,127 @@
+//! whisper.cpp through `whisper-rs`: transcription and Silero VAD.
+
+use std::path::Path;
+
+use mr_core::clock::Millis;
+use mr_core::transcript::RawSegment;
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadContext,
+    WhisperVadContextParams, WhisperVadParams,
+};
+
+use crate::{AiError, Result, Transcriber, VoiceDetector};
+
+/// Options for [`WhisperTranscriber`].
+#[derive(Debug, Clone)]
+pub struct WhisperOptions {
+    /// ISO code ("vi", "en") or None for auto-detect per chunk. "vi" handles mixed
+    /// Vietnamese/English well; auto may flip a whole chunk to the wrong language.
+    pub language: Option<String>,
+    /// Domain terms to bias recognition (names, products, acronyms).
+    pub initial_prompt: String,
+    pub threads: i32,
+}
+
+impl Default for WhisperOptions {
+    fn default() -> Self {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Self { language: Some("vi".into()), initial_prompt: String::new(), threads: cores.min(8) as i32 }
+    }
+}
+
+/// Holds the loaded model (≈1 GB RAM for turbo-q5). Drop it before running the LLM.
+pub struct WhisperTranscriber {
+    // `state` borrows nothing from `ctx` at the type level, but must not outlive it: keep order.
+    state: WhisperState,
+    _ctx: WhisperContext,
+    options: WhisperOptions,
+}
+
+impl WhisperTranscriber {
+    pub fn load(model: &Path, options: WhisperOptions) -> Result<Self> {
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(true).flash_attn(true);
+        let ctx = WhisperContext::new_with_params(model, params).map_err(|e| AiError::Whisper(e.to_string()))?;
+        let state = ctx.create_state().map_err(|e| AiError::Whisper(e.to_string()))?;
+        Ok(Self { state, _ctx: ctx, options })
+    }
+}
+
+impl Transcriber for WhisperTranscriber {
+    fn transcribe(&mut self, pcm_16k: &[f32]) -> Result<Vec<RawSegment>> {
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        params.set_n_threads(self.options.threads);
+        params.set_language(self.options.language.as_deref());
+        params.set_translate(false);
+        params.set_no_context(true); // no carry-over between chunks: fewer repetition loops
+        params.set_temperature(0.0);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_special(false);
+        params.set_print_timestamps(false);
+        if !self.options.initial_prompt.is_empty() {
+            params.set_initial_prompt(&self.options.initial_prompt);
+        }
+        self.state.full(params, pcm_16k).map_err(|e| AiError::Whisper(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for segment in self.state.as_iter() {
+            let text = segment.to_str_lossy().map_err(|e| AiError::Whisper(e.to_string()))?;
+            // whisper timestamps are centiseconds
+            let start = centis_to_ms(segment.start_timestamp());
+            let end = centis_to_ms(segment.end_timestamp()).max(start);
+            out.push(RawSegment { start_ms: start, end_ms: end, text: text.trim().to_owned() });
+        }
+        Ok(out)
+    }
+}
+
+/// Silero VAD from whisper.cpp.
+pub struct SileroVad {
+    ctx: WhisperVadContext,
+}
+
+impl SileroVad {
+    pub fn load(model: &Path) -> Result<Self> {
+        let path = model.to_str().ok_or_else(|| AiError::Vad("model path is not UTF-8".into()))?;
+        let mut params = WhisperVadContextParams::new();
+        params.set_n_threads(4);
+        let ctx = WhisperVadContext::new(path, params).map_err(|e| AiError::Vad(e.to_string()))?;
+        Ok(Self { ctx })
+    }
+}
+
+impl VoiceDetector for SileroVad {
+    fn voiced_regions(&mut self, pcm_16k: &[f32]) -> Result<Vec<(Millis, Millis)>> {
+        if pcm_16k.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut params = WhisperVadParams::new();
+        params.set_threshold(0.5);
+        params.set_min_speech_duration(250);
+        params.set_min_silence_duration(300);
+        params.set_speech_pad(100);
+        let segments = self
+            .ctx
+            .segments_from_samples(params, pcm_16k)
+            .map_err(|e| AiError::Vad(e.to_string()))?;
+        let total_ms = (pcm_16k.len() / crate::SAMPLES_PER_MS) as Millis;
+        let mut out: Vec<(Millis, Millis)> = Vec::new();
+        for i in 0..segments.num_segments() {
+            let Some(s) = segments.get_segment(i) else { continue };
+            // VAD timestamps are centiseconds (f32)
+            let start = ((s.start.max(0.0)) * 10.0).round() as Millis;
+            let end = ((s.end.max(0.0)) * 10.0).round() as Millis;
+            let (start, end) = (start.min(total_ms), end.min(total_ms));
+            if end > start {
+                out.push((start, end));
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+}
+
+fn centis_to_ms(t: i64) -> Millis {
+    Millis::try_from(t.max(0)).unwrap_or(0).saturating_mul(10)
+}

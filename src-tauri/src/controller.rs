@@ -62,6 +62,8 @@ enum UiEffect {
     ShowConsent(u64),
     CloseConsent,
     Notify(&'static str, String),
+    /// Queue post-processing (transcription) for a finished recording.
+    Process(std::path::PathBuf),
 }
 
 /// Feeds one event to the detector and applies the resulting actions.
@@ -88,6 +90,12 @@ pub fn dispatch(app: &AppHandle, event: Event) {
             UiEffect::ShowConsent(id) => ui::show_consent(app, id),
             UiEffect::CloseConsent => ui::close_consent(app),
             UiEffect::Notify(title, body) => ui::notify(app, title, &body),
+            UiEffect::Process(dir) => {
+                let id = dir.file_name().and_then(|n| mr_core::meeting_id::MeetingId::parse(&n.to_string_lossy()).ok());
+                if let (Some(id), Some(jobs)) = (id, app.try_state::<crate::jobs::JobQueue>()) {
+                    jobs.enqueue(id);
+                }
+            }
         }
     }
     tray::refresh(app, elapsed);
@@ -132,10 +140,10 @@ fn apply(ctl: &mut Controller, shared: &Shared, action: Action, fx: &mut Vec<UiE
         Action::StopRecording => {
             if let Some(active) = ctl.recording.take() {
                 match recording::stop(&ctl.meetings_root, active) {
-                    Ok(dir) => fx.push(UiEffect::Notify(
-                        "Đã lưu bản ghi",
-                        dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    )),
+                    Ok(dir) => {
+                        fx.push(UiEffect::Notify("Đã lưu bản ghi", "Đang tạo transcript…".into()));
+                        fx.push(UiEffect::Process(dir));
+                    }
                     Err(message) => fx.push(UiEffect::Notify("Lỗi khi lưu bản ghi", message)),
                 }
             }
