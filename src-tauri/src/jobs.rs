@@ -226,9 +226,15 @@ fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
     if client.is_ready()? {
         return Ok(());
     }
-    const CANDIDATES: [&str; 3] =
-        ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"];
-    if let Some(bin) = CANDIDATES.iter().find(|p| Path::new(p).exists()) {
+    let mut candidates: Vec<PathBuf> =
+        ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.insert(0, PathBuf::from(local).join(r"Programs\Ollama\ollama.exe"));
+    }
+    if let Some(bin) = candidates.iter().find(|p| p.exists()) {
         let _ = std::process::Command::new(bin)
             .arg("serve")
             .env("OLLAMA_HOST", "127.0.0.1:11434")

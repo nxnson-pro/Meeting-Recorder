@@ -1,4 +1,5 @@
-//! Microphone capture via cpal (default input device or one chosen by name).
+//! Microphone capture via cpal (default input device or one chosen by name), and on
+//! Windows the WASAPI loopback of the default output device.
 //!
 //! Kept deliberately thin: everything testable lives behind [`CaptureSink`].
 
@@ -16,6 +17,8 @@ const SCRATCH_SAMPLES: usize = 4096;
 /// Captures the microphone with the device's default input configuration.
 pub struct MicSource {
     device_name: Option<String>,
+    /// Record what the default output device plays (WASAPI loopback, Windows only).
+    loopback: bool,
     stream: Option<cpal::Stream>,
     stream_errors: Arc<AtomicU64>,
 }
@@ -25,6 +28,7 @@ impl MicSource {
     pub fn default_device() -> Self {
         Self {
             device_name: None,
+            loopback: false,
             stream: None,
             stream_errors: Arc::new(AtomicU64::new(0)),
         }
@@ -35,6 +39,14 @@ impl MicSource {
         let mut mic = Self::default_device();
         mic.device_name = Some(name.into());
         mic
+    }
+
+    /// Everything the default output device plays (WASAPI loopback). Windows only: other
+    /// hosts fail at `start`. Used as the Windows system-audio track.
+    pub fn default_output_loopback() -> Self {
+        let mut src = Self::default_device();
+        src.loopback = true;
+        src
     }
 
     /// Names of the available input devices.
@@ -51,6 +63,14 @@ impl MicSource {
 
     fn find_device(&self) -> Result<cpal::Device, AudioError> {
         let host = cpal::default_host();
+        if self.loopback {
+            if !cfg!(target_os = "windows") {
+                return Err(AudioError::Device("output loopback is only supported on Windows".into()));
+            }
+            return host
+                .default_output_device()
+                .ok_or_else(|| AudioError::Device("no default output device".into()));
+        }
         match &self.device_name {
             None => host.default_input_device().ok_or(AudioError::NoInputDevice),
             Some(wanted) => host
@@ -68,7 +88,11 @@ impl AudioSource for MicSource {
             return Err(AudioError::AlreadyStarted);
         }
         let device = self.find_device()?;
-        let supported = device.default_input_config().map_err(device_err)?;
+        let supported = if self.loopback {
+            device.default_output_config().map_err(device_err)?
+        } else {
+            device.default_input_config().map_err(device_err)?
+        };
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
         let format = StreamFormat {
@@ -97,7 +121,11 @@ impl AudioSource for MicSource {
     }
 
     fn name(&self) -> &str {
-        "mic"
+        if self.loopback {
+            "system"
+        } else {
+            "mic"
+        }
     }
 }
 

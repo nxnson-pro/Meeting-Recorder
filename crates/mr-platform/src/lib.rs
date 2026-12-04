@@ -1,12 +1,17 @@
 //! Platform-specific system-audio capture and meeting signals.
 //!
 //! macOS (14.2+): Core Audio process taps via the Swift bridge in `macos-bridge/`.
-//! Windows: planned (WASAPI process loopback).
+//! Windows (untested): WASAPI loopback of the default output + Teams mic-use detection.
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{teams_activity, ProcessTap, SystemAudioSource};
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::{teams_activity, SystemAudioSource};
 
 /// What a process tap records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
