@@ -1,0 +1,73 @@
+//! Meeting Recorder menu-bar app: watches Teams, asks consent, records mic + Teams audio.
+
+mod controller;
+mod recording;
+mod tray;
+mod ui;
+
+use std::time::Duration;
+
+use controller::{dispatch, Shared};
+use mr_core::detection::{Event, SignalSnapshot};
+use tauri::{AppHandle, Manager};
+
+/// How often Teams' audio state is sampled.
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The consent window's answer. Ids from older prompts are ignored by the detector.
+#[tauri::command]
+fn consent_answer(app: AppHandle, prompt_id: u64, accept: bool) {
+    let at_ms = app.state::<Shared>().now_ms();
+    let event = if accept {
+        Event::UserAccepted { prompt_id, at_ms }
+    } else {
+        Event::UserDeclined { prompt_id, at_ms }
+    };
+    // Commands run on the main thread here; don't block it on the controller lock.
+    controller::dispatch_async(&app, event);
+}
+
+/// Samples Teams activity once per second and feeds it to the detector.
+fn spawn_detector_loop(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("teams-detector".into())
+        .spawn(move || loop {
+            let shared = app.state::<Shared>();
+            let activity = mr_platform::teams_activity().unwrap_or_default();
+            let snapshot = SignalSnapshot {
+                teams_running: activity.running,
+                teams_input_active: activity.input_active,
+                own_input_active: shared.is_recording(),
+                at_ms: shared.now_ms(),
+            };
+            dispatch(&app, Event::Tick(snapshot));
+            std::thread::sleep(POLL_INTERVAL);
+        })
+        .expect("failed to spawn detector thread");
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![consent_answer])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let root = app.path().app_data_dir()?.join("meetings");
+            app.manage(Shared::new(root));
+            tray::create(app.handle())?;
+            spawn_detector_loop(app.handle().clone());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Meeting Recorder")
+        .run(|_app, event| {
+            // Tray-only app: closing the consent window must not quit.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
+}

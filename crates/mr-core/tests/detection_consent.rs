@@ -73,9 +73,12 @@ fn stale_accept_from_previous_prompt_does_not_start_recording() {
             prompt_id: 2,
             at_ms: 106_000
         }),
-        vec![Action::StartRecording {
-            origin: RecordingOrigin::Auto
-        }]
+        vec![
+            Action::DismissPrompt,
+            Action::StartRecording {
+                origin: RecordingOrigin::Auto
+            }
+        ]
     );
 }
 
@@ -97,9 +100,12 @@ fn accept_timestamped_at_or_after_timeout_is_a_decline() {
             prompt_id: 1,
             at_ms: 64_999
         }),
-        vec![Action::StartRecording {
-            origin: RecordingOrigin::Auto
-        }]
+        vec![
+            Action::DismissPrompt,
+            Action::StartRecording {
+                origin: RecordingOrigin::Auto
+            }
+        ]
     );
 }
 
@@ -257,6 +263,7 @@ fn explore(d: &Detector, m: Model, depth: usize, path: &mut Vec<Step>, visited: 
         if matches!(event, Event::RecordingFailed { .. }) {
             m.recording = false; // the recorder died on its own
         }
+        let mut just_dismissed: Option<(u64, Millis)> = None;
         for a in &actions {
             match *a {
                 Action::StartRecording { origin } => {
@@ -267,8 +274,10 @@ fn explore(d: &Detector, m: Model, depth: usize, path: &mut Vec<Step>, visited: 
                             let Event::UserAccepted { prompt_id, at_ms } = event else {
                                 panic!("auto start without accept: {path:?}");
                             };
+                            // the accept dismisses the prompt just before starting
                             let (id, shown_at) = m
                                 .shown
+                                .or(just_dismissed)
                                 .unwrap_or_else(|| panic!("no prompt shown: {path:?}"));
                             assert_eq!(prompt_id, id, "{path:?}");
                             assert!(
@@ -296,15 +305,16 @@ fn explore(d: &Detector, m: Model, depth: usize, path: &mut Vec<Step>, visited: 
                 }
                 Action::DismissPrompt => {
                     assert!(m.shown.is_some(), "dismiss without prompt: {path:?}");
-                    m.shown = None;
+                    just_dismissed = m.shown.take();
                 }
                 Action::NotifyEnded => {}
             }
         }
-        // a prompt answered by the user closes it in the UI
-        if m.shown.is_some() && !matches!(d.state(), DetectionState::Prompting { .. }) {
-            m.shown = None;
-        }
+        // leaving Prompting must always tell the UI to close the prompt window
+        assert!(
+            !(m.shown.is_some() && !matches!(d.state(), DetectionState::Prompting { .. })),
+            "prompt left open after leaving Prompting: {path:?}"
+        );
         // recording flag must agree with the detector state
         let rec_state = matches!(
             d.state(),

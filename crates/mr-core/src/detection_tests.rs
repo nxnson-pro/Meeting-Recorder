@@ -37,9 +37,12 @@ fn recording_auto() -> Detector {
             prompt_id: 1,
             at_ms: 6_000
         }),
-        vec![StartRecording {
-            origin: RecordingOrigin::Auto
-        }]
+        vec![
+            DismissPrompt,
+            StartRecording {
+                origin: RecordingOrigin::Auto
+            }
+        ]
     );
     d
 }
@@ -165,12 +168,14 @@ fn late_accept_after_timeout_is_ignored() {
 #[test]
 fn decline_suppresses_prompts_for_the_rest_of_the_meeting() {
     let mut d = prompting();
-    assert!(d
-        .handle(Event::UserDeclined {
+    assert_eq!(
+        d.handle(Event::UserDeclined {
             prompt_id: 1,
             at_ms: 5_500
-        })
-        .is_empty());
+        }),
+        vec![DismissPrompt],
+        "answering must close the prompt window"
+    );
     for t in (6_000..200_000).step_by(1_000) {
         assert!(d.handle(on(t)).is_empty());
     }

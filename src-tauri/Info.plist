@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Meeting Recorder ghi lại âm thanh cuộc họp Teams (chỉ khi bạn đồng ý) để tạo transcript và biên bản ngay trên máy.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Meeting Recorder ghi lại giọng nói của bạn trong cuộc họp (chỉ khi bạn đồng ý).</string>
+</dict>
+</plist>

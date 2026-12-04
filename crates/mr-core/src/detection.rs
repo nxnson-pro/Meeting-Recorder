@@ -304,12 +304,14 @@ impl Detector {
             origin,
             since: at_ms,
         };
-        vec![Action::StartRecording { origin }]
+        // The answer closes the prompt window; then recording starts.
+        vec![Action::DismissPrompt, Action::StartRecording { origin }]
     }
 
     fn on_decline(&mut self, id: u64) -> Vec<Action> {
         if self.prompt_since(id).is_some() {
             self.state = DetectionState::Declined { quiet_since: None };
+            return vec![Action::DismissPrompt];
         }
         Vec::new()
     }

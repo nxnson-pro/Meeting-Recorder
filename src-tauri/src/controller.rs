@@ -1,0 +1,149 @@
+//! Glue between the pure detector (mr-core) and the side effects (recorder, windows, tray).
+//! Every event — detector ticks, consent answers, tray clicks — goes through `dispatch`,
+//! which serialises them on one mutex so the state machine sees a single ordered stream.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use mr_core::clock::Millis;
+use mr_core::detection::{Action, DetectionConfig, Detector, Event};
+use tauri::{AppHandle, Manager};
+
+use crate::recording::{self, ActiveRecording};
+use crate::{tray, ui};
+
+pub struct Controller {
+    detector: Detector,
+    recording: Option<ActiveRecording>,
+    meetings_root: PathBuf,
+}
+
+/// Shared app state (managed by Tauri).
+pub struct Shared {
+    controller: Mutex<Controller>,
+    clock: Instant,
+}
+
+impl Shared {
+    pub fn new(meetings_root: PathBuf) -> Self {
+        Self {
+            controller: Mutex::new(Controller {
+                detector: Detector::new(DetectionConfig::default()),
+                recording: None,
+                meetings_root,
+            }),
+            clock: Instant::now(),
+        }
+    }
+
+    /// Monotonic milliseconds since app start (never goes backwards).
+    pub fn now_ms(&self) -> Millis {
+        self.clock.elapsed().as_millis() as Millis
+    }
+
+    pub fn meetings_root(&self) -> PathBuf {
+        self.lock().meetings_root.clone()
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.lock().recording.is_some()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Controller> {
+        // A panic while holding the lock must not brick the app: keep using the state.
+        self.controller.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Side effects that touch windows/notifications. They run after the lock is released:
+/// window creation hops to the main thread, which may itself be waiting for the lock.
+enum UiEffect {
+    ShowConsent(u64),
+    CloseConsent,
+    Notify(&'static str, String),
+}
+
+/// Feeds one event to the detector and applies the resulting actions.
+/// Recording start/stop happen under the lock; UI effects afterwards.
+pub fn dispatch(app: &AppHandle, event: Event) {
+    let shared = app.state::<Shared>();
+    let mut effects = Vec::new();
+    let elapsed = {
+        let mut ctl = shared.lock();
+        let mut queue = ctl.detector.handle(event);
+        while !queue.is_empty() {
+            let mut follow_up = Vec::new();
+            for action in queue {
+                if let Some(ev) = apply(&mut ctl, &shared, action, &mut effects) {
+                    follow_up.extend(ctl.detector.handle(ev));
+                }
+            }
+            queue = follow_up;
+        }
+        ctl.recording.as_ref().map(|r| r.started.elapsed().as_secs())
+    };
+    for effect in effects {
+        match effect {
+            UiEffect::ShowConsent(id) => ui::show_consent(app, id),
+            UiEffect::CloseConsent => ui::close_consent(app),
+            UiEffect::Notify(title, body) => ui::notify(app, title, &body),
+        }
+    }
+    tray::refresh(app, elapsed);
+}
+
+/// Runs `dispatch` off the calling thread (for handlers on the main thread, e.g. the tray).
+pub fn dispatch_async(app: &AppHandle, event: Event) {
+    let app = app.clone();
+    std::thread::spawn(move || dispatch(&app, event));
+}
+
+/// Applies one action; may return an event to feed back (e.g. recording failed).
+fn apply(ctl: &mut Controller, shared: &Shared, action: Action, fx: &mut Vec<UiEffect>) -> Option<Event> {
+    match action {
+        Action::ShowPrompt { prompt_id } => {
+            fx.push(UiEffect::ShowConsent(prompt_id));
+            fx.push(UiEffect::Notify(
+                "Phát hiện cuộc họp Teams",
+                "Ghi âm cuộc họp này? Trả lời trong cửa sổ ở góc màn hình.".into(),
+            ));
+            None
+        }
+        Action::DismissPrompt => {
+            fx.push(UiEffect::CloseConsent);
+            None
+        }
+        Action::StartRecording { origin } => {
+            if ctl.recording.is_some() {
+                return None;
+            }
+            match recording::start(&ctl.meetings_root, origin) {
+                Ok(active) => {
+                    ctl.recording = Some(active);
+                    None
+                }
+                Err(message) => {
+                    fx.push(UiEffect::Notify("Không ghi âm được", message));
+                    Some(Event::RecordingFailed { at_ms: shared.now_ms() })
+                }
+            }
+        }
+        Action::StopRecording => {
+            if let Some(active) = ctl.recording.take() {
+                match recording::stop(&ctl.meetings_root, active) {
+                    Ok(dir) => fx.push(UiEffect::Notify(
+                        "Đã lưu bản ghi",
+                        dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    )),
+                    Err(message) => fx.push(UiEffect::Notify("Lỗi khi lưu bản ghi", message)),
+                }
+            }
+            None
+        }
+        Action::NotifyEnded => {
+            fx.push(UiEffect::Notify("Cuộc họp đã kết thúc", "Đã dừng ghi âm tự động.".into()));
+            None
+        }
+    }
+}
