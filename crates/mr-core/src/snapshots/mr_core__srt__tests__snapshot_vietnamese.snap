@@ -1,0 +1,15 @@
+---
+source: crates/mr-core/src/srt.rs
+expression: to_srt(&segs)
+---
+1
+00:00:01,000 --> 00:00:03,500
+Tôi: Chào mọi người, mình bắt đầu nhé.
+
+2
+00:00:03,600 --> 00:00:07,250
+Người khác: OK, hôm nay review pull request của Đức.
+
+3
+01:01:01,001 --> 01:01:02,999
+Tôi: Deadline là thứ Sáu.

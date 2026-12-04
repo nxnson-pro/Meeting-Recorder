@@ -1,0 +1,35 @@
+---
+source: crates/mr-core/src/note.rs
+expression: render_note(&note)
+---
+# Sprint planning tuần 49
+
+- **Thời gian:** 04/12/2026 14:30
+- **Thời lượng:** 1 giờ 5 phút
+- **Thành phần:** Tôi, Người khác
+
+## Tóm tắt
+
+Nhóm thống nhất phạm vi sprint và kế hoạch release.
+Cần chốt thêm về migration.
+
+## Chủ đề chính
+
+- Sprint scope
+- CI/CD pipeline
+
+## Quyết định
+
+- Release vào thứ Sáu
+- Dùng Rust cho backend
+
+## Việc cần làm
+
+| Việc | Người phụ trách | Hạn |
+|---|---|---|
+| Viết test cho API login | Đức | thứ Hai |
+| Cập nhật tài liệu | — | — |
+
+## Câu hỏi còn mở
+
+_Không có._

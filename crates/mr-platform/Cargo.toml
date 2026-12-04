@@ -1,0 +1,11 @@
+[package]
+name = "mr-platform"
+description = "OS-specific system-audio capture and meeting signals (macOS process tap via Swift bridge)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+thiserror.workspace = true
+mr-audio = { path = "../mr-audio" }

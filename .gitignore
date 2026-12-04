@@ -1,0 +1,7 @@
+/target
+node_modules/
+/models/
+*.wav
+.DS_Store
+/macos-bridge/.build/
+/macos-bridge/.swiftpm/

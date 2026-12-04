@@ -1,0 +1,10 @@
+[package]
+name = "mr-rec"
+description = "Dev CLI: record mic + Teams/system audio to mic.wav and system.wav (Phase 2 check)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+mr-audio = { path = "../mr-audio" }
+mr-platform = { path = "../mr-platform" }

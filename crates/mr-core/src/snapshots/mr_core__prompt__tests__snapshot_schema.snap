@@ -1,0 +1,76 @@
+---
+source: crates/mr-core/src/prompt.rs
+expression: map_result_schema()
+---
+{
+  "properties": {
+    "cau_hoi_mo": {
+      "items": {
+        "maxLength": 500,
+        "type": "string"
+      },
+      "maxItems": 30,
+      "type": "array"
+    },
+    "chu_de": {
+      "items": {
+        "maxLength": 500,
+        "type": "string"
+      },
+      "maxItems": 30,
+      "type": "array"
+    },
+    "quyet_dinh": {
+      "items": {
+        "maxLength": 500,
+        "type": "string"
+      },
+      "maxItems": 30,
+      "type": "array"
+    },
+    "tom_tat": {
+      "maxLength": 4000,
+      "type": "string"
+    },
+    "viec_can_lam": {
+      "items": {
+        "properties": {
+          "han": {
+            "maxLength": 500,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nguoi_phu_trach": {
+            "maxLength": 500,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "viec": {
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
+        "required": [
+          "viec",
+          "nguoi_phu_trach",
+          "han"
+        ],
+        "type": "object"
+      },
+      "maxItems": 30,
+      "type": "array"
+    }
+  },
+  "required": [
+    "tom_tat",
+    "quyet_dinh",
+    "viec_can_lam",
+    "cau_hoi_mo",
+    "chu_de"
+  ],
+  "type": "object"
+}

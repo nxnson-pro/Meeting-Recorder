@@ -1,0 +1,18 @@
+[package]
+name = "mr-core"
+description = "Pure, OS-independent logic for Meeting Recorder (detection, chunking, transcript, prompts, storage layout)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+strsim.workspace = true
+unicode-normalization.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
