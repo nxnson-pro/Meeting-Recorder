@@ -1,5 +1,7 @@
 # Meeting Recorder
 
+> **Cài cho người dùng (không cần build):** xem [docs/INSTALL.md](docs/INSTALL.md).
+
 App menu bar (macOS 14.2+) ghi âm cuộc họp Microsoft Teams, chạy hoàn toàn trên máy:
 ghi âm → transcript (whisper.cpp) → ghi chú cuộc họp tiếng Việt (Ollama · qwen2.5:7b-instruct).
 

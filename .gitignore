@@ -7,3 +7,4 @@ node_modules/
 /macos-bridge/.swiftpm/
 dist/
 src-tauri/gen/
+/dist-release/
