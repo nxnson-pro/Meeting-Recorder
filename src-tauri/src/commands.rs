@@ -1,5 +1,8 @@
 //! Commands for the main (history/settings) window. Every command takes a meeting id that is
 //! re-validated with `MeetingId::parse` and a fixed file kind, never a path from the UI.
+//!
+//! Commands that touch the disk or the network are `async`: Tauri runs synchronous commands
+//! on the main thread, where a slow call would freeze the window and the tray menu.
 
 use std::path::Path;
 
@@ -32,7 +35,13 @@ pub struct MeetingRow {
     progress: Option<u32>,
     has_note: bool,
     has_transcript: bool,
+    /// mic.wav or system.wav still exists (retention may have moved them to the Trash).
+    has_audio: bool,
     can_rerun: bool,
+}
+
+fn has_audio(root: &Path, id: &MeetingId) -> bool {
+    [FileKind::Mic, FileKind::System].iter().any(|k| meeting_file(root, id, *k).exists())
 }
 
 fn row(root: &Path, meta: &MeetingMeta, id: &MeetingId, busy: bool) -> MeetingRow {
@@ -58,6 +67,7 @@ fn row(root: &Path, meta: &MeetingMeta, id: &MeetingId, busy: bool) -> MeetingRo
         progress,
         has_note: meeting_file(root, id, FileKind::Note).exists(),
         has_transcript: meeting_file(root, id, FileKind::TranscriptTxt).exists(),
+        has_audio: has_audio(root, id),
         can_rerun: !busy && !matches!(meta.status, JobStatus::Recording),
     }
 }
@@ -68,10 +78,10 @@ fn parse_id(id: &str) -> Result<MeetingId, String> {
 
 /// All meetings, newest first.
 #[tauri::command]
-pub fn list_meetings(shared: State<'_, Shared>, jobs: State<'_, JobQueue>) -> Vec<MeetingRow> {
+pub async fn list_meetings(shared: State<'_, Shared>, jobs: State<'_, JobQueue>) -> Result<Vec<MeetingRow>, String> {
     let root = shared.meetings_root();
     let busy = jobs.busy();
-    let Ok(entries) = std::fs::read_dir(&root) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(&root) else { return Ok(Vec::new()) };
     let mut rows: Vec<MeetingRow> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok())
@@ -81,12 +91,12 @@ pub fn list_meetings(shared: State<'_, Shared>, jobs: State<'_, JobQueue>) -> Ve
         })
         .collect();
     rows.sort_by(|a, b| b.id.cmp(&a.id));
-    rows
+    Ok(rows)
 }
 
 /// "note" → note.md, "transcript" → transcript.txt. Empty string if not created yet.
 #[tauri::command]
-pub fn read_meeting_text(shared: State<'_, Shared>, id: String, kind: String) -> Result<String, String> {
+pub async fn read_meeting_text(shared: State<'_, Shared>, id: String, kind: String) -> Result<String, String> {
     let id = parse_id(&id)?;
     let kind = match kind.as_str() {
         "note" => FileKind::Note,
@@ -127,7 +137,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 
 /// Re-runs processing: `from` = "transcript" (whisper again, then note) or "note" (LLM only).
 #[tauri::command]
-pub fn rerun_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String, from: String) -> Result<(), String> {
+pub async fn rerun_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String, from: String) -> Result<(), String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
     if jobs.busy().as_deref() == Some(id.as_str()) {
@@ -138,7 +148,9 @@ pub fn rerun_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: S
         return Err("cuộc họp đang được ghi âm".into());
     }
     meta.status = match from.as_str() {
-        "transcript" => JobStatus::Recorded,
+        // Without audio, whisper would produce an empty transcript and overwrite the good one.
+        "transcript" if has_audio(&root, &id) => JobStatus::Recorded,
+        "transcript" => return Err("file ghi âm đã bị xoá (quá 30 ngày), không tạo lại transcript được".into()),
         "note" if meeting_file(&root, &id, FileKind::TranscriptTxt).exists() => JobStatus::Transcribed,
         "note" => return Err("chưa có transcript".into()),
         _ => return Err("bước không hợp lệ".into()),
@@ -151,7 +163,7 @@ pub fn rerun_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: S
 
 /// Retries a failed meeting from the stage that failed.
 #[tauri::command]
-pub fn retry_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String) -> Result<(), String> {
+pub async fn retry_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String) -> Result<(), String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
     let mut meta = read_meta(&root, &id)?;
@@ -182,7 +194,7 @@ pub struct AiStatus {
 }
 
 #[tauri::command]
-pub fn ai_status(app: AppHandle, shared: State<'_, Shared>, dl: State<'_, Downloader>) -> Result<AiStatus, String> {
+pub async fn ai_status(app: AppHandle, shared: State<'_, Shared>, dl: State<'_, Downloader>) -> Result<AiStatus, String> {
     let models = app.path().app_data_dir().map_err(|e| e.to_string())?.join("models");
     let ollama_ready = OllamaClient::new(DEFAULT_MODEL, DEFAULT_PORT)
         .ok()
@@ -202,9 +214,14 @@ pub fn ai_status(app: AppHandle, shared: State<'_, Shared>, dl: State<'_, Downlo
 
 /// Downloads the missing speech models (only when the user clicks).
 #[tauri::command]
-pub fn download_models(app: AppHandle, dl: State<'_, Downloader>) -> Result<(), String> {
+pub fn download_models(app: AppHandle, shared: State<'_, Shared>, dl: State<'_, Downloader>) -> Result<(), String> {
     let models = app.path().app_data_dir().map_err(|e| e.to_string())?.join("models");
-    dl.start(models)
+    let root = shared.meetings_root();
+    let handle = app.clone();
+    dl.start(models, move || {
+        // Meetings that failed for lack of a model are transcribed now.
+        crate::jobs::retry_failed(&handle, &root, Stage::Transcribing);
+    })
 }
 
 /// Whether the app starts at login (needed for automatic meeting detection).

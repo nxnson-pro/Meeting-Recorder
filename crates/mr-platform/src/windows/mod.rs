@@ -4,8 +4,15 @@
 //! NOT YET TESTED ON WINDOWS. Limits compared with macOS:
 //! - loopback records everything the default speaker/headset plays, not Teams only
 //!   (per-process loopback needs the ActivateAudioInterfaceAsync API: future work);
-//! - if Teams plays to a non-default device, that device is not captured.
+//! - if Teams plays to a non-default device, that device is not captured;
+//! - a device switch mid-meeting (e.g. plugging a headset) is not followed.
+//!
+//! WASAPI loopback delivers packets only while something renders to the device, so silences
+//! would be dropped and system.wav would drift ahead of mic.wav. A silent output stream on
+//! the same device keeps the loopback clock running (the approach Microsoft documents).
 
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, SizedSample};
 use mr_audio::{AudioError, AudioSource, CaptureSink, MicSource, StreamFormat};
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
@@ -46,11 +53,12 @@ pub(crate) fn is_teams_key(name: &str) -> bool {
 pub struct SystemAudioSource {
     mode: TapMode,
     inner: MicSource,
+    keep_alive: Option<cpal::Stream>,
 }
 
 impl SystemAudioSource {
     pub fn new(mode: TapMode) -> Self {
-        Self { mode, inner: MicSource::default_output_loopback() }
+        Self { mode, inner: MicSource::default_output_loopback(), keep_alive: None }
     }
 
     pub fn mode(&self) -> TapMode {
@@ -60,14 +68,55 @@ impl SystemAudioSource {
 
 impl AudioSource for SystemAudioSource {
     fn start(&mut self, sink: CaptureSink) -> Result<StreamFormat, AudioError> {
-        self.inner.start(sink)
+        // Best effort: without it the recording still works, only silences are lost.
+        self.keep_alive = silent_output_stream().ok();
+        let format = self.inner.start(sink);
+        if format.is_err() {
+            self.keep_alive = None;
+        }
+        format
     }
 
     fn stop(&mut self) {
         self.inner.stop();
+        self.keep_alive = None;
     }
 
     fn name(&self) -> &str {
         "system"
     }
+}
+
+/// Plays silence on the default output device for as long as the stream lives.
+fn silent_output_stream() -> Result<cpal::Stream, AudioError> {
+    let err = |e: &dyn std::fmt::Display| AudioError::Device(e.to_string());
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or_else(|| AudioError::Device("no default output device".into()))?;
+    let supported = device.default_output_config().map_err(|e| err(&e))?;
+    let format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.into();
+    let stream = match format {
+        SampleFormat::F32 => silent::<f32>(&device, config),
+        SampleFormat::I16 => silent::<i16>(&device, config),
+        SampleFormat::U16 => silent::<u16>(&device, config),
+        SampleFormat::I32 => silent::<i32>(&device, config),
+        other => return Err(AudioError::UnsupportedSampleFormat(other.to_string())),
+    }?;
+    stream.play().map_err(|e| err(&e))?;
+    Ok(stream)
+}
+
+fn silent<T: SizedSample + Send + 'static>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+) -> Result<cpal::Stream, AudioError> {
+    device
+        .build_output_stream::<T, _, _>(
+            config,
+            |data: &mut [T], _: &cpal::OutputCallbackInfo| data.fill(T::EQUILIBRIUM),
+            |_e| {},
+            None,
+        )
+        .map_err(|e| AudioError::Device(e.to_string()))
 }

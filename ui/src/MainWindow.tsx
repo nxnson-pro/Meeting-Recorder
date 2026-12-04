@@ -13,6 +13,7 @@ type MeetingRow = {
   progress: number | null;
   hasNote: boolean;
   hasTranscript: boolean;
+  hasAudio: boolean;
   canRerun: boolean;
 };
 
@@ -175,9 +176,13 @@ function MeetingDetail({
           </button>
           <button
             className="secondary"
-            disabled={!meeting.canRerun || busy}
+            disabled={!meeting.canRerun || busy || !meeting.hasAudio}
             onClick={() => act("rerun_meeting", { from: "transcript" })}
-            title="Nhận dạng giọng nói lại từ file ghi âm, rồi tạo ghi chú"
+            title={
+              meeting.hasAudio
+                ? "Nhận dạng giọng nói lại từ file ghi âm, rồi tạo ghi chú"
+                : "File ghi âm đã được dọn (quá 30 ngày)"
+            }
           >
             Tạo lại transcript
           </button>

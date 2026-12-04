@@ -12,3 +12,4 @@ mr-audio = { path = "../mr-audio" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.55"
+cpal.workspace = true

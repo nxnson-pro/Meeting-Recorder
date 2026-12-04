@@ -85,17 +85,16 @@ public final class ProcessTapCapture {
         try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID),
                   "AudioHardwareCreateAggregateDevice")
 
-        let interleavedChannels = Int(format.mChannelsPerFrame)
         try check(AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, queue) { _, input, inputTime, _, _ in
+            // The aggregate's input = the sub-device's own input streams (e.g. the mic of
+            // AirPods / a USB headset), THEN the tap. Measured on a 1-in/1-out device:
+            // buffers [1 ch (device mic), 2 ch (tap)]. Only the last buffer is the tap; mixing
+            // in the others would put the headset mic into system.wav and break the timing.
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-            let hostTime = inputTime.pointee.mHostTime
-            for buffer in buffers {
-                guard let data = buffer.mData else { continue }
-                let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                let channels = buffers.count == 1 ? max(interleavedChannels, 1) : 1
-                handler(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: count),
-                        channels, hostTime)
-            }
+            guard let tapBuffer = buffers.last, let data = tapBuffer.mData else { return }
+            let count = Int(tapBuffer.mDataByteSize) / MemoryLayout<Float>.size
+            handler(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: count),
+                    max(Int(tapBuffer.mNumberChannels), 1), inputTime.pointee.mHostTime)
         }, "AudioDeviceCreateIOProcIDWithBlock")
 
         try check(AudioDeviceStart(aggregateID, ioProcID), "AudioDeviceStart")

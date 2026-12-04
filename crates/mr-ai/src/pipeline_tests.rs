@@ -155,6 +155,16 @@ fn long_speech_is_chunked_within_whisper_limits() {
 }
 
 #[test]
+fn no_audio_at_all_is_an_error_and_keeps_old_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("transcript.txt"), "[00:00:01] Tôi: nội dung cũ\n").unwrap();
+    let mut t = ScriptedTranscriber::new(&[]);
+    let r = transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |_, _| {});
+    assert!(matches!(r, Err(AiError::Audio { .. })));
+    assert_eq!(fs::read_to_string(dir.path().join("transcript.txt")).unwrap(), "[00:00:01] Tôi: nội dung cũ\n");
+}
+
+#[test]
 fn unreadable_audio_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("mic.wav"), b"not a wav").unwrap();

@@ -3,7 +3,6 @@
 //! and SHA-256 before the file is moved into place.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use mr_ai::models::{locate, verify_sha256, ModelSpec, SILERO_VAD, WHISPER_TURBO_Q5};
@@ -32,7 +31,8 @@ impl Downloader {
         self.state.lock().ok()?.error.clone()
     }
 
-    pub fn start(&self, dir: PathBuf) -> Result<(), String> {
+    /// Downloads the missing models on a background thread; `on_success` runs afterwards.
+    pub fn start(&self, dir: PathBuf, on_success: impl FnOnce() + Send + 'static) -> Result<(), String> {
         {
             let mut s = self.state.lock().map_err(|_| "lock")?;
             if s.current.is_some() {
@@ -54,9 +54,13 @@ impl Downloader {
                     }
                     Ok(())
                 });
+            let ok = result.is_ok();
             if let Ok(mut s) = state.lock() {
                 s.current = None;
                 s.error = result.err();
+            }
+            if ok {
+                on_success();
             }
         });
         Ok(())
@@ -69,7 +73,7 @@ fn fetch(dir: &Path, spec: &ModelSpec, state: &Mutex<State>) -> Result<(), Strin
     if let Ok(mut s) = state.lock() {
         s.current = Some((tmp.clone(), spec.size_bytes));
     }
-    let status = Command::new(curl())
+    let status = crate::jobs::background_command(curl())
         .args(["--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5"])
         .args(["--connect-timeout", "20", "--output"])
         .arg(&tmp)

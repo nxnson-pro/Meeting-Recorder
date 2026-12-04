@@ -14,7 +14,7 @@ use mr_core::hallucination::filter_hallucinations;
 use mr_core::srt::to_srt;
 use mr_core::transcript::{coalesce, merge, offset_segments, to_plain_text, CoalesceConfig, Segment, Speaker};
 
-use crate::{read_wav_16k_mono, Result, Transcriber, VoiceDetector, SAMPLES_PER_MS};
+use crate::{read_wav_16k_mono, AiError, Result, Transcriber, VoiceDetector, SAMPLES_PER_MS};
 
 /// Progress: chunks done / total over both tracks (total known after VAD).
 pub type Progress<'a> = &'a mut dyn FnMut(u32, u32);
@@ -37,7 +37,11 @@ pub struct Track<'a> {
 }
 
 /// Transcribes the tracks of one meeting and returns the cleaned, merged segments.
-/// A missing track file is skipped (e.g. recording without system audio).
+/// A missing track file is skipped (e.g. recording without system audio); if every track is
+/// missing this is an error, so an existing transcript is never replaced by an empty one.
+///
+/// Memory: only one track's samples are held at a time (a 2 h track is ≈ 460 MB of f32);
+/// pass 1 keeps just the chunk plans and pass 2 re-reads each file.
 pub fn transcribe_tracks(
     tracks: &[Track<'_>],
     transcriber: &mut dyn Transcriber,
@@ -45,28 +49,34 @@ pub fn transcribe_tracks(
     progress: Progress<'_>,
 ) -> Result<TranscriptOutput> {
     let config = ChunkConfig::default();
-    // Pass 1: load + VAD + chunk plan for every track (so total progress is known).
+    let present: Vec<&Track<'_>> = tracks.iter().filter(|t| t.path.exists()).collect();
+    if present.is_empty() {
+        let path = tracks.first().map(|t| t.path.to_owned()).unwrap_or_default();
+        return Err(AiError::Audio { path, reason: "no audio track found".into() });
+    }
+    // Pass 1: VAD + chunk plan for every track (so total progress is known).
     let mut plans = Vec::new();
     let mut duration_ms: Millis = 0;
-    for track in tracks {
-        if !track.path.exists() {
-            continue;
-        }
+    for track in present {
         let pcm = read_wav_16k_mono(track.path)?;
         let total_ms = (pcm.len() / SAMPLES_PER_MS) as Millis;
         duration_ms = duration_ms.max(total_ms);
         let voiced = vad.voiced_regions(&pcm)?;
         let chunks = plan_chunks(&voiced, total_ms, &config)?;
-        plans.push((track, pcm, chunks));
+        plans.push((track, chunks));
     }
-    let chunks_total = plans.iter().map(|(_, _, c)| c.len() as u32).sum();
+    let chunks_total = plans.iter().map(|(_, c)| c.len() as u32).sum();
     progress(0, chunks_total);
 
-    // Pass 2: whisper per chunk.
+    // Pass 2: whisper per chunk, one track in memory at a time.
     let mut done = 0;
     let mut mic = Vec::new();
     let mut others = Vec::new();
-    for (track, pcm, chunks) in &plans {
+    for (track, chunks) in &plans {
+        if chunks.is_empty() {
+            continue;
+        }
+        let pcm = read_wav_16k_mono(track.path)?;
         for (i, chunk) in chunks.iter().enumerate() {
             let from = (chunk.start_ms as usize * SAMPLES_PER_MS).min(pcm.len());
             let to = (chunk.end_ms as usize * SAMPLES_PER_MS).min(pcm.len());

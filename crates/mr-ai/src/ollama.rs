@@ -57,7 +57,9 @@ impl OllamaClient {
             num_ctx: 8192,
             num_predict: 2048,
             connect_timeout: Duration::from_secs(2),
-            read_timeout: Duration::from_secs(600),
+            // One non-streamed call = one read; a 7B model on a CPU-only laptop can need
+            // several minutes for prompt + 2k output tokens.
+            read_timeout: Duration::from_secs(1800),
         })
     }
 

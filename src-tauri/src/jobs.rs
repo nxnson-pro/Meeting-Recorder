@@ -15,8 +15,9 @@ use mr_core::job::{next_stage_on_resume, JobStatus, MeetingMeta, Stage};
 use mr_core::mapreduce::MapResult;
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use mr_core::note::MeetingNote;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
+use crate::controller::Shared;
 use crate::recording::{read_meta, write_meta};
 use crate::ui;
 
@@ -84,10 +85,23 @@ fn pending_meetings(root: &Path) -> Vec<MeetingId> {
     ids
 }
 
+/// whisper (≈1 GB, all cores) and the LLM compete with live capture for CPU/RAM; on a CPU-only
+/// machine (Windows) that causes audio dropouts. Heavy stages wait until recording stops.
+fn wait_while_recording(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    while shared.is_recording() {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
 fn process(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId) {
     let Ok(mut meta) = read_meta(root, id) else { return };
     loop {
-        match next_stage_on_resume(&meta.status, meta.attempts) {
+        let stage = next_stage_on_resume(&meta.status, meta.attempts);
+        if matches!(stage, Some(Stage::Transcribing | Stage::Summarizing)) {
+            wait_while_recording(app);
+        }
+        match stage {
             Some(Stage::FinalizeRecording) => finalize_recording(root, id, &mut meta),
             Some(Stage::Transcribing) => {
                 if !transcribe(app, root, models, id, &mut meta) {
@@ -235,7 +249,7 @@ fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
         candidates.insert(0, PathBuf::from(local).join(r"Programs\Ollama\ollama.exe"));
     }
     if let Some(bin) = candidates.iter().find(|p| p.exists()) {
-        let _ = std::process::Command::new(bin)
+        let _ = background_command(bin)
             .arg("serve")
             .env("OLLAMA_HOST", "127.0.0.1:11434")
             .stdin(std::process::Stdio::null())
@@ -250,4 +264,42 @@ fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
         }
     }
     Err(mr_ai::AiError::LlmUnavailable("ollama not ready".into()))
+}
+
+/// A command that never opens a console window (Windows) for a background tool.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Re-queues meetings that failed at `stage` (e.g. transcription without a model, after the
+/// model has been downloaded). Returns how many were queued.
+pub fn retry_failed(app: &AppHandle, root: &Path, stage: Stage) -> usize {
+    let Some(jobs) = app.try_state::<JobQueue>() else { return 0 };
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut queued = 0;
+    for id in entries.filter_map(|e| e.ok()).filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok()) {
+        let Ok(mut meta) = read_meta(root, &id) else { continue };
+        if !matches!(&meta.status, JobStatus::Failed { stage: s, .. } if *s == stage) {
+            continue;
+        }
+        meta.status = match stage {
+            Stage::FinalizeRecording => JobStatus::Recording,
+            Stage::Transcribing => JobStatus::Recorded,
+            Stage::Summarizing => JobStatus::Transcribed,
+        };
+        meta.attempts = 0;
+        if write_meta(root, &id, &meta).is_ok() {
+            jobs.enqueue(id);
+            queued += 1;
+        }
+    }
+    queued
 }

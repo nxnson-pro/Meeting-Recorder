@@ -60,7 +60,15 @@ pub fn start(root: &Path, origin: RecordingOrigin) -> Result<ActiveRecording, St
         (Box::new(MicSource::default_device()), meeting_file(root, &id, FileKind::Mic)),
         (Box::new(SystemAudioSource::new(mode)), meeting_file(root, &id, FileKind::System)),
     ];
-    let recorder = Recorder::start(tracks).map_err(|e| format!("không bắt đầu ghi được: {e}"))?;
+    let recorder = match Recorder::start(tracks) {
+        Ok(r) => r,
+        Err(e) => {
+            // Nothing was recorded: remove the folder (meta.json only) so it does not show up
+            // as an empty meeting that the job queue would then "transcribe".
+            let _ = fs::remove_dir_all(&dir);
+            return Err(format!("không bắt đầu ghi được: {e}"));
+        }
+    };
     Ok(ActiveRecording { recorder, meta, dir, started: Instant::now() })
 }
 

@@ -19,12 +19,26 @@ pub fn spawn(meetings_root: PathBuf, state_file: PathBuf) {
     std::thread::Builder::new()
         .name("retention".into())
         .spawn(move || loop {
+            let trash = trash_context();
             run_once(&meetings_root, &state_file, Local::now().fixed_offset(), &mut |p| {
-                trash::delete(p).map_err(|e| e.to_string())
+                trash.delete(p).map_err(|e| e.to_string())
             });
             std::thread::sleep(INTERVAL);
         })
         .expect("failed to spawn retention thread");
+}
+
+/// On macOS the default method scripts Finder, which pops an "allow to control Finder"
+/// prompt (and fails silently when denied); NSFileManager needs no permission.
+fn trash_context() -> trash::TrashContext {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx
 }
 
 /// One pass; `remove` disposes of one audio file (Trash in the app). Returns files removed.

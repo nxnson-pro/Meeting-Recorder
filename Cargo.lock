@@ -2487,6 +2487,7 @@ dependencies = [
 name = "mr-platform"
 version = "0.1.0"
 dependencies = [
+ "cpal",
  "mr-audio",
  "thiserror 2.0.21",
  "winreg 0.55.0",

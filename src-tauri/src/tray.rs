@@ -75,6 +75,11 @@ pub fn refresh(app: &AppHandle, elapsed: Option<u64>) {
     let _ = items.status.set_text(status);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let title = elapsed.map(|s| format!("● {:02}:{:02}", s / 60, s % 60));
+        let tooltip = match &title {
+            Some(t) => format!("Meeting Recorder — đang ghi {t}"),
+            None => "Meeting Recorder".to_owned(),
+        };
         let _ = tray.set_title(title);
+        let _ = tray.set_tooltip(Some(tooltip));
     }
 }
