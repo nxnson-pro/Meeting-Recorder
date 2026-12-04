@@ -18,6 +18,10 @@ pub enum AiError {
     Core(#[from] mr_core::CoreError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("LLM server not reachable: {0}")]
+    LlmUnavailable(String),
+    #[error("LLM error: {0}")]
+    Llm(String),
     #[error("cancelled")]
     Cancelled,
 }

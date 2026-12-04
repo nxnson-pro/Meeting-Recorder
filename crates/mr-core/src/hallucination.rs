@@ -26,19 +26,38 @@ pub const BLACKLIST: &[&str] = &[
 /// Blacklisted phrases are only dropped from segments shorter than this.
 pub const BLACKLIST_MAX_DURATION_MS: Millis = 4_000;
 
+/// YouTube-outro phrases that essentially never occur in a work meeting: dropped from
+/// segments up to [`STRONG_BLACKLIST_MAX_DURATION_MS`] long (whisper pads them into
+/// longer sentences on trailing silence).
+pub const STRONG_BLACKLIST: &[&str] = &[
+    "đăng ký kênh",
+    "subscribe cho kênh",
+    "like và subscribe",
+    "like share và subscribe",
+    "bấm chuông thông báo",
+    "nhấn chuông thông báo",
+];
+
+/// Upper bound for [`STRONG_BLACKLIST`] matches.
+pub const STRONG_BLACKLIST_MAX_DURATION_MS: Millis = 15_000;
+
 /// Repeats further apart than this (end to start) do not extend a run.
 pub const MAX_REPEAT_GAP_MS: Millis = 2_000;
 
 /// More than this many consecutive identical segments is a loop.
 pub const MAX_CONSECUTIVE_REPEATS: usize = 3;
 
-/// True if `segment` is short and contains a blacklisted phrase.
+/// True if `segment` is short and contains a blacklisted phrase (see both lists).
 pub fn is_blacklisted(segment: &Segment) -> bool {
-    if segment.end_ms.saturating_sub(segment.start_ms) >= BLACKLIST_MAX_DURATION_MS {
+    let duration = segment.end_ms.saturating_sub(segment.start_ms);
+    if duration >= STRONG_BLACKLIST_MAX_DURATION_MS {
         return false;
     }
     let norm = normalize_for_compare(&segment.text);
-    BLACKLIST.iter().any(|p| norm.contains(p))
+    if STRONG_BLACKLIST.iter().any(|p| norm.contains(p)) {
+        return true;
+    }
+    duration < BLACKLIST_MAX_DURATION_MS && BLACKLIST.iter().any(|p| norm.contains(p))
 }
 
 /// Removes hallucinations:
@@ -204,6 +223,25 @@ mod tests {
         };
         assert!(!is_blacklisted(&s));
         assert_eq!(filter_hallucinations(vec![s.clone()]), vec![s]);
+    }
+
+    #[test]
+    fn padded_channel_outro_is_dropped() {
+        // seen on real trailing silence (≈9 s segment)
+        let s = Segment {
+            speaker: Speaker::Me,
+            start_ms: 29_000,
+            end_ms: 38_000,
+            text: "Nếu không, đăng ký kênh của các bộ phim và đăng ký kênh để xem lại.".into(),
+        };
+        assert!(filter_hallucinations(vec![s]).is_empty());
+        let long = Segment {
+            speaker: Speaker::Me,
+            start_ms: 0,
+            end_ms: STRONG_BLACKLIST_MAX_DURATION_MS,
+            text: "đăng ký kênh".into(),
+        };
+        assert!(!is_blacklisted(&long));
     }
 
     #[test]

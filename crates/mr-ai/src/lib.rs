@@ -7,6 +7,8 @@
 
 mod error;
 pub mod models;
+pub mod ollama;
+pub mod summary;
 pub mod pipeline;
 mod wav;
 #[cfg(feature = "whisper")]

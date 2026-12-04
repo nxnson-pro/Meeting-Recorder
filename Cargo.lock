@@ -2415,6 +2415,7 @@ dependencies = [
 name = "mr-ai"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "hound",
  "mr-core",
  "serde",

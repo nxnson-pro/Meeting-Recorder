@@ -1,5 +1,5 @@
-//! Background processing after a recording: finalize audio → transcribe (→ summarize, phase 5).
-//! One worker thread, one meeting at a time, so whisper and (later) the LLM never compete for RAM.
+//! Background processing after a recording: finalize audio → transcribe → summarize (note.md).
+//! One worker thread, one meeting at a time, so whisper and the LLM never compete for RAM.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
@@ -7,10 +7,14 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Local};
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
+use mr_ai::ollama::{ChatModel, OllamaClient, DEFAULT_MODEL, DEFAULT_PORT};
+use mr_ai::summary::summarize_meeting;
 use mr_ai::pipeline::transcribe_meeting;
 use mr_ai::whisper::{SileroVad, WhisperOptions, WhisperTranscriber};
 use mr_core::job::{next_stage_on_resume, JobStatus, MeetingMeta, Stage};
+use mr_core::mapreduce::MapResult;
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
+use mr_core::note::MeetingNote;
 use tauri::AppHandle;
 
 use crate::recording::{read_meta, write_meta};
@@ -55,7 +59,7 @@ fn pending_meetings(root: &Path) -> Vec<MeetingId> {
         .filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok())
         .filter(|id| {
             read_meta(root, id)
-                .map(|m| matches!(next_stage_on_resume(&m.status, m.attempts), Some(Stage::FinalizeRecording | Stage::Transcribing)))
+                .map(|m| next_stage_on_resume(&m.status, m.attempts).is_some())
                 .unwrap_or(false)
         })
         .collect();
@@ -74,8 +78,13 @@ fn process(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId) {
                 }
                 ui::notify(app, "Đã tạo transcript", &format!("{} — mở thư mục bản ghi để xem.", meta.title));
             }
-            // Phase 5 (LLM summary) plugs in here.
-            Some(Stage::Summarizing) | None => return,
+            Some(Stage::Summarizing) => {
+                if !summarize(app, root, id, &mut meta) {
+                    return;
+                }
+                ui::notify(app, "Đã tạo ghi chú cuộc họp", &format!("{} — note.md đã sẵn sàng.", meta.title));
+            }
+            None => return,
         }
         if write_meta(root, id, &meta).is_err() {
             return;
@@ -150,4 +159,72 @@ fn transcribe(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId, meta:
             false
         }
     }
+}
+
+/// Returns true on success. On failure meta.json is marked Failed (retryable).
+fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMeta) -> bool {
+    meta.attempts += 1;
+    meta.status = JobStatus::Summarizing;
+    let _ = write_meta(root, id, meta);
+
+    let result = (|| -> mr_ai::Result<String> {
+        let mut client = OllamaClient::new(DEFAULT_MODEL, DEFAULT_PORT)?;
+        ensure_ollama(&client)?;
+        let duration_ms = meta
+            .ended_at
+            .map(|e| (e - meta.started_at).num_milliseconds().max(0) as u64)
+            .unwrap_or(0);
+        let note = MeetingNote { title: meta.title.clone(), started_at: meta.started_at, duration_ms, summary: MapResult::default() };
+        summarize_meeting(&root.join(id.as_str()), note, &mut client, &mut |_, _| {})?;
+        Ok(client.model_name().to_owned())
+    })();
+
+    match result {
+        Ok(model) => {
+            meta.status = JobStatus::Done;
+            meta.attempts = 0;
+            meta.llm_model = Some(model);
+            true
+        }
+        Err(e) => {
+            eprintln!("summary failed for {}: {e}", id.as_str());
+            let (message, body) = match e {
+                mr_ai::AiError::LlmUnavailable(_) => (
+                    "Ollama chưa chạy hoặc chưa có model",
+                    "Mở Ollama (hoặc chạy `ollama serve`) và `ollama pull qwen2.5:7b-instruct`; app sẽ thử lại khi khởi động.",
+                ),
+                _ => ("lỗi khi tạo ghi chú", "Transcript vẫn được giữ nguyên; app sẽ thử lại khi khởi động."),
+            };
+            meta.status = JobStatus::Failed { stage: Stage::Summarizing, message: message.into(), retryable: true };
+            let _ = write_meta(root, id, meta);
+            ui::notify(app, "Không tạo được ghi chú", body);
+            false
+        }
+    }
+}
+
+/// Makes sure the local Ollama server answers with the model pulled; starts `ollama serve`
+/// (installed binary only, never downloads anything) if nothing listens yet.
+fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
+    if client.is_ready()? {
+        return Ok(());
+    }
+    const CANDIDATES: [&str; 3] =
+        ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"];
+    if let Some(bin) = CANDIDATES.iter().find(|p| Path::new(p).exists()) {
+        let _ = std::process::Command::new(bin)
+            .arg("serve")
+            .env("OLLAMA_HOST", "127.0.0.1:11434")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if client.is_ready()? {
+                return Ok(());
+            }
+        }
+    }
+    Err(mr_ai::AiError::LlmUnavailable("ollama not ready".into()))
 }

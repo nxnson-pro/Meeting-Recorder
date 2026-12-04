@@ -24,4 +24,5 @@ whisper-rs = { version = "0.16", features = ["metal"], optional = true }
 whisper-rs = { version = "0.16", optional = true }
 
 [dev-dependencies]
+chrono.workspace = true
 tempfile.workspace = true
