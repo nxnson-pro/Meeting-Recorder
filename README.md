@@ -1,0 +1,28 @@
+# Meeting Recorder
+
+App menu bar (macOS 14.2+) ghi âm cuộc họp Microsoft Teams, chạy hoàn toàn trên máy:
+ghi âm → transcript (whisper.cpp) → ghi chú cuộc họp tiếng Việt (Ollama · qwen2.5:7b-instruct).
+
+## Cách hoạt động
+1. Khi Teams bắt đầu dùng micro (vào cuộc gọi), một hộp thoại nhỏ hỏi **Ghi âm?** (tự huỷ sau vài giây).
+2. Đồng ý → ghi 2 track: `mic.wav` (Tôi) và `system.wav` (âm thanh Teams). Kết thúc cuộc gọi → tự dừng.
+   Có thể bắt đầu/dừng tay từ menu bar.
+3. Sau khi dừng: tạo `transcript.txt/.srt/.json`, rồi `note.md` (tóm tắt, quyết định, việc cần làm, câu hỏi mở).
+4. Menu bar → **Lịch sử cuộc họp…** (hoặc mở lại app từ Finder) để xem ghi chú, transcript, chạy lại.
+
+Dữ liệu: `~/Library/Application Support/vn.local.meetingrecorder/meetings/<ngày_giờ_tên>/`.
+File âm thanh đã có transcript được chuyển vào Thùng rác sau 30 ngày.
+
+## Yêu cầu
+- Model whisper (≈575 MB): tải trong cửa sổ **AI & cài đặt** (kiểm tra SHA-256).
+- Ollama: `brew install ollama` và `ollama pull qwen2.5:7b-instruct`. App tự chạy `ollama serve` khi cần.
+- Quyền: Micro và "Ghi âm thanh hệ thống" (macOS sẽ hỏi lần đầu).
+
+## Phát triển
+```bash
+npm install
+npx tauri build --bundles app   # → target/release/bundle/macos/Meeting Recorder.app
+cargo test --workspace
+```
+Cấu trúc: `crates/mr-core` (logic thuần, có test), `mr-audio` (ghi âm), `mr-platform` (Core Audio tap qua
+`macos-bridge/` Swift; Windows: xem `docs/WINDOWS.md`), `mr-ai` (whisper, Ollama), `src-tauri` + `ui/` (app).

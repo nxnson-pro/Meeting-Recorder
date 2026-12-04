@@ -6,6 +6,7 @@ mod controller;
 mod jobs;
 mod models;
 mod recording;
+mod retention;
 mod tray;
 mod ui;
 
@@ -53,6 +54,7 @@ fn spawn_detector_loop(app: AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .invoke_handler(tauri::generate_handler![
             consent_answer,
             commands::list_meetings,
@@ -62,6 +64,8 @@ pub fn run() {
             commands::retry_meeting,
             commands::ai_status,
             commands::download_models,
+            commands::get_autostart,
+            commands::set_autostart,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -71,6 +75,7 @@ pub fn run() {
             let root = data.join("meetings");
             app.manage(Shared::new(root.clone()));
             app.manage(models::Downloader::default());
+            retention::spawn(root.clone(), data.join("retention-last-run.txt"));
             app.manage(jobs::JobQueue::start(app.handle().clone(), root, data.join("models")));
             tray::create(app.handle())?;
             spawn_detector_loop(app.handle().clone());

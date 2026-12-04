@@ -62,3 +62,4 @@ button:disabled { opacity: 0.6; cursor: default; }
 .code { background: rgba(128,128,128,.15); padding: 6px 10px; border-radius: 6px; user-select: text; -webkit-user-select: text; }
 .error { background: #e5484d; color: white; padding: 8px 24px; cursor: pointer; }
 .error-text { color: #e5484d; }
+.check { display: flex; align-items: center; gap: 6px; }

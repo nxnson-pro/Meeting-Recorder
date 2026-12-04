@@ -206,3 +206,17 @@ pub fn download_models(app: AppHandle, dl: State<'_, Downloader>) -> Result<(), 
     let models = app.path().app_data_dir().map_err(|e| e.to_string())?.join("models");
     dl.start(models)
 }
+
+/// Whether the app starts at login (needed for automatic meeting detection).
+#[tauri::command]
+pub fn get_autostart(app: AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let launcher = app.autolaunch();
+    if enabled { launcher.enable() } else { launcher.disable() }.map_err(|e| e.to_string())
+}

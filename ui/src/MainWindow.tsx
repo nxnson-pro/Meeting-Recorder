@@ -213,6 +213,18 @@ function MeetingDetail({
 
 function Settings({ onError }: { onError: (e: string) => void }) {
   const [status, setStatus] = useState<AiStatus | null>(null);
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    invoke<boolean>("get_autostart")
+      .then(setAutostart)
+      .catch((e) => onError(String(e)));
+  }, [onError]);
+
+  const toggleAutostart = (enabled: boolean) =>
+    invoke("set_autostart", { enabled })
+      .then(() => setAutostart(enabled))
+      .catch((e) => onError(String(e)));
 
   const load = useCallback(() => {
     invoke<AiStatus>("ai_status")
@@ -266,11 +278,23 @@ function Settings({ onError }: { onError: (e: string) => void }) {
         )}
       </section>
       <section>
+        <h2>Khởi động</h2>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={autostart ?? false}
+            disabled={autostart == null}
+            onChange={(e) => toggleAutostart(e.target.checked)}
+          />{" "}
+          Mở Meeting Recorder khi đăng nhập (để tự phát hiện cuộc họp Teams)
+        </label>
+      </section>
+      <section>
         <h2>Lưu trữ</h2>
         <p className="muted">
           Bản ghi: {status.meetingsDir}
           <br />
-          File âm thanh tự xoá sau 30 ngày; transcript và ghi chú được giữ lại.
+          File âm thanh (đã có transcript) được chuyển vào Thùng rác sau 30 ngày; transcript và ghi chú được giữ lại.
         </p>
         <button
           className="secondary"
