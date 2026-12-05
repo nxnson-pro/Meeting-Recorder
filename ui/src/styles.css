@@ -126,3 +126,20 @@ input[type="text"], input:not([type]), select { font: inherit; padding: 5px 8px;
 }
 .row.nowrap { flex-wrap: nowrap; flex-shrink: 0; }
 .model .badge { margin-top: 0; }
+
+/* Support the author (bottom of the settings page) */
+.support .support-qr {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin-top: 14px;
+}
+.support .support-qr img {
+  width: 170px;
+  border-radius: 12px;
+  background: #fff;
+  flex: none;
+}
+.support .support-qr p {
+  margin: 0 0 8px;
+}

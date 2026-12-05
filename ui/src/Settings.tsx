@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { type AiStatus } from "./meetingTypes";
+import { copyText } from "./tools";
+import vietQr from "./assets/vietqr.png";
 
 type AppSettings = {
   glossary: string;
@@ -493,6 +495,49 @@ export function Settings({ onError }: { onError: (e: string) => void }) {
           báo cho người tham gia trước khi ghi âm.
         </p>
       </section>
+      <SupportAuthor onError={onError} />
     </div>
+  );
+}
+
+/** Voluntary tips (same details as the author's VesNavi app). MeeRe stays free and complete. */
+const SUPPORT_BANK = "Techcombank";
+const SUPPORT_ACCOUNT = "270288886666";
+
+function SupportAuthor({ onError }: { onError: (e: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <section className="support">
+      <h2>Ủng hộ tác giả</h2>
+      <p className="muted">
+        MeeRe miễn phí và đầy đủ tính năng. Nếu app có ích, bạn có thể mời tác giả một ly cà phê — hoàn toàn tự nguyện.
+      </p>
+      <button className="primary" onClick={() => invoke("open_support_page").catch((e) => onError(String(e)))}>
+        ☕ Ủng hộ qua Ko-fi (thẻ / PayPal)
+      </button>
+      <div className="support-qr">
+        <img src={vietQr} alt={`VietQR ${SUPPORT_BANK} ${SUPPORT_ACCOUNT}`} />
+        <div>
+          <p>
+            <strong>Chuyển khoản ngân hàng (VietQR)</strong>
+          </p>
+          <p className="muted">
+            {SUPPORT_BANK} · {SUPPORT_ACCOUNT}
+            <br />
+            Mở app ngân hàng trên điện thoại → Quét QR → quét mã bên cạnh.
+          </p>
+          <button
+            className="secondary"
+            onClick={() =>
+              copyText(SUPPORT_ACCOUNT)
+                .then(() => setCopied(true))
+                .catch((e) => onError(String(e)))
+            }
+          >
+            {copied ? "Đã chép" : "Chép số tài khoản"}
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }

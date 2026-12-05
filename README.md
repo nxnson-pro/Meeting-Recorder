@@ -29,3 +29,13 @@ cargo test --workspace
 ```
 Cấu trúc: `crates/mr-core` (logic thuần, có test), `mr-audio` (ghi âm), `mr-platform` (Core Audio tap qua
 `macos-bridge/` Swift; Windows: xem `docs/WINDOWS.md`), `mr-ai` (whisper, Ollama), `src-tauri` + `ui/` (app).
+
+## Ủng hộ
+
+MeeRe miễn phí và đầy đủ tính năng. Nếu app có ích, bạn có thể mời tác giả một ly cà phê — hoàn toàn tự nguyện
+(cũng có ở cuối trang **AI & cài đặt** trong app):
+
+- [☕ Ko-fi](https://ko-fi.com/nxnson) (thẻ / PayPal)
+- Chuyển khoản VietQR (Techcombank):
+
+<img src="docs/media/vietqr.png" width="220" alt="VietQR Techcombank">

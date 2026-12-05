@@ -185,6 +185,15 @@ pub async fn open_meeting_folder(
     reveal(&path)
 }
 
+/// The author's Ko-fi page (voluntary tips). Fixed here: the UI cannot open any other URL.
+const SUPPORT_URL: &str = "https://ko-fi.com/nxnson";
+
+/// Opens the Ko-fi page in the default browser.
+#[tauri::command]
+pub async fn open_support_page() -> Result<(), String> {
+    reveal(Path::new(SUPPORT_URL))
+}
+
 pub fn reveal(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let cmd = "open";

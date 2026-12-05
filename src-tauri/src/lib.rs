@@ -89,6 +89,7 @@ pub fn run() {
             commands::list_meetings,
             commands::read_meeting_text,
             commands::open_meeting_folder,
+            commands::open_support_page,
             commands::rerun_meeting,
             commands::retry_meeting,
             commands::ai_status,
