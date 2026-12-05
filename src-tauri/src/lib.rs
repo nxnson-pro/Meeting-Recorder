@@ -72,6 +72,11 @@ pub fn run() {
             commands::download_models,
             commands::get_autostart,
             commands::set_autostart,
+            commands::llm_models,
+            commands::pull_llm_model,
+            commands::save_note,
+            commands::get_transcript_lines,
+            commands::save_transcript_lines,
             settings::get_settings,
             settings::set_settings,
         ])
@@ -83,6 +88,7 @@ pub fn run() {
             let root = data.join("meetings");
             app.manage(Shared::new(root.clone()));
             app.manage(models::Downloader::default());
+            app.manage(models::LlmPuller::default());
             app.manage(settings::SettingsStore::load(data.join("settings.json")));
             retention::spawn(root.clone(), data.join("retention-last-run.txt"));
             app.manage(jobs::JobQueue::start(app.handle().clone(), root, data.join("models")));

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local};
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
-use mr_ai::ollama::{ChatModel, OllamaClient, DEFAULT_MODEL, DEFAULT_PORT};
+use mr_ai::ollama::{ChatModel, OllamaClient, DEFAULT_PORT};
 use mr_ai::correct::correct_meeting;
 use mr_ai::summary::summarize_meeting;
 use mr_ai::pipeline::transcribe_meeting;
@@ -203,11 +203,11 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
     meta.status = JobStatus::Summarizing;
     let _ = write_meta(root, id, meta);
 
+    let settings = app.state::<SettingsStore>().get();
     let result = (|| -> mr_ai::Result<String> {
-        let mut client = OllamaClient::new(DEFAULT_MODEL, DEFAULT_PORT)?;
+        let mut client = OllamaClient::new(&settings.llm_model, DEFAULT_PORT)?;
         ensure_ollama(&client)?;
         let dir = root.join(id.as_str());
-        let settings = app.state::<SettingsStore>().get();
         if settings.correct_transcript {
             // Proofreading is a bonus: if it fails the note is still made from the raw text.
             match correct_meeting(&dir, &settings.glossary, &mut client, &mut |_, _| {}) {
@@ -236,14 +236,20 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
             eprintln!("summary failed for {}: {e}", id.as_str());
             let (message, body) = match e {
                 mr_ai::AiError::LlmUnavailable(_) => (
-                    "Ollama chưa chạy hoặc chưa có model",
-                    "Mở Ollama (hoặc chạy `ollama serve`) và `ollama pull qwen2.5:7b-instruct`; app sẽ thử lại khi khởi động.",
+                    format!("Ollama chưa chạy hoặc chưa có model {}", settings.llm_model),
+                    format!(
+                        "Mở Ollama và tải model {} (trong AI & cài đặt); app sẽ thử lại khi khởi động.",
+                        settings.llm_model
+                    ),
                 ),
-                _ => ("lỗi khi tạo ghi chú", "Transcript vẫn được giữ nguyên; app sẽ thử lại khi khởi động."),
+                _ => (
+                    "lỗi khi tạo ghi chú".to_owned(),
+                    "Transcript vẫn được giữ nguyên; app sẽ thử lại khi khởi động.".to_owned(),
+                ),
             };
-            meta.status = JobStatus::Failed { stage: Stage::Summarizing, message: message.into(), retryable: true };
+            meta.status = JobStatus::Failed { stage: Stage::Summarizing, message, retryable: true };
             let _ = write_meta(root, id, meta);
-            ui::notify(app, "Không tạo được ghi chú", body);
+            ui::notify(app, "Không tạo được ghi chú", &body);
             false
         }
     }
@@ -251,9 +257,20 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
 
 /// Makes sure the local Ollama server answers with the model pulled; starts `ollama serve`
 /// (installed binary only, never downloads anything) if nothing listens yet.
+/// Ready = server up, model pulled, and the model runs on this machine (never a cloud model).
 fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
-    if client.is_ready()? {
-        return Ok(());
+    let ready = client.is_ready()? || (start_ollama_server(client) && client.is_ready()?);
+    if !ready {
+        return Err(mr_ai::AiError::LlmUnavailable("ollama not ready".into()));
+    }
+    client.ensure_local_model()
+}
+
+/// Starts `ollama serve` (installed binary only, never downloads anything) if no server
+/// answers yet; true once one answers.
+pub fn start_ollama_server(client: &OllamaClient) -> bool {
+    if client.server_up() {
+        return true;
     }
     let mut candidates: Vec<PathBuf> =
         ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"]
@@ -273,12 +290,12 @@ fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
             .spawn();
         for _ in 0..30 {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            if client.is_ready()? {
-                return Ok(());
+            if client.server_up() {
+                return true;
             }
         }
     }
-    Err(mr_ai::AiError::LlmUnavailable("ollama not ready".into()))
+    false
 }
 
 /// A command that never opens a console window (Windows) for a background tool.

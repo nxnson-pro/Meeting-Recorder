@@ -67,3 +67,21 @@ button:disabled { opacity: 0.6; cursor: default; }
 .settings .row { display: flex; align-items: center; gap: 10px; margin: 8px 0 10px; }
 .check { align-items: flex-start; }
 .check input { margin-top: 3px; }
+.subtabs { align-items: center; }
+.spacer { flex: 1; }
+.confirm { margin: 0 24px 10px; padding: 8px 12px; border-radius: 8px; background: rgba(255,178,36,.15); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.confirm span { flex: 1; min-width: 240px; }
+.hint { margin: 0 0 8px; font-size: 12px; }
+.hint code { background: rgba(128,128,128,.15); padding: 0 4px; border-radius: 4px; }
+.editor { width: 100%; max-width: 900px; min-height: 60vh; box-sizing: border-box; font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(128,128,128,.35); background: transparent; color: inherit; resize: vertical; }
+.tlines { display: flex; flex-direction: column; gap: 6px; max-width: 900px; }
+.tline { display: flex; gap: 10px; align-items: flex-start; }
+.tmeta { flex: 0 0 170px; color: #8e8e93; font-size: 12.5px; padding-top: 6px; white-space: nowrap; }
+.tline textarea { flex: 1; font: inherit; font-size: 13.5px; line-height: 1.5; padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,.3); background: transparent; color: inherit; resize: vertical; }
+.models { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.model { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(128,128,128,.25); }
+.model.selected { border-color: #e5484d; background: rgba(229,72,77,.07); }
+.model input { margin-top: 3px; }
+.model .info { flex: 1; }
+.model .name { font-weight: 600; }
+.model .meta { font-size: 12px; color: #8e8e93; }

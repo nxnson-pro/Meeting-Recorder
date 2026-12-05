@@ -44,7 +44,7 @@ function formatDuration(ms: number | null): string {
 
 // Notes are generated from meeting audio: render Markdown only, never raw HTML,
 // links or images.
-const SAFE_ELEMENTS = ["a", "img"];
+const BLOCKED_ELEMENTS = ["a", "img"];
 
 export function MainWindow() {
   const [tab, setTab] = useState<"meetings" | "settings">("meetings");
@@ -121,6 +121,14 @@ export function MainWindow() {
   );
 }
 
+type TranscriptLine = { speaker: string; startMs: number; text: string };
+
+function formatClock(ms: number): string {
+  const t = Math.floor(ms / 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(t / 3600))}:${pad(Math.floor(t / 60) % 60)}:${pad(t % 60)}`;
+}
+
 function MeetingDetail({
   meeting,
   onChanged,
@@ -132,12 +140,27 @@ function MeetingDetail({
 }) {
   const [view, setView] = useState<"note" | "transcript" | "raw">(meeting.hasNote ? "note" : "transcript");
   const [text, setText] = useState<string>("");
-  const reloadKey = `${meeting.state}-${meeting.hasNote}-${meeting.hasTranscript}`;
+  const [loadCount, setLoadCount] = useState(0);
+  // editing: the note as Markdown, or the transcript as one text per line
+  const [noteDraft, setNoteDraft] = useState<string | null>(null);
+  const [lines, setLines] = useState<TranscriptLine[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirm, setConfirm] = useState<"note" | "transcript" | null>(null);
+  const reloadKey = `${meeting.state}-${meeting.hasNote}-${meeting.hasTranscript}-${loadCount}`;
+  const editing = noteDraft != null || lines != null;
 
+  // text always belongs to `shown`: never edit (and save) one tab's text as another's
+  const [shown, setShown] = useState<string>("");
   useEffect(() => {
     invoke<string>("read_meeting_text", { id: meeting.id, kind: view })
-      .then(setText)
-      .catch((e) => onError(String(e)));
+      .then((t) => {
+        setText(t);
+        setShown(view);
+      })
+      .catch((e) => {
+        setShown("");
+        onError(String(e));
+      });
   }, [meeting.id, view, reloadKey, onError]);
 
   const act = (cmd: string, args: Record<string, unknown>) =>
@@ -146,6 +169,41 @@ function MeetingDetail({
       .catch((e) => onError(String(e)));
 
   const busy = meeting.state === "working" || meeting.state === "recording" || meeting.state === "queued";
+  const canEdit = meeting.state === "done" && shown === view && text !== "" && view !== "raw";
+
+  const startEdit = () => {
+    if (view === "note") {
+      setNoteDraft(text);
+    } else {
+      invoke<TranscriptLine[]>("get_transcript_lines", { id: meeting.id })
+        .then(setLines)
+        .catch((e) => onError(String(e)));
+    }
+  };
+  const cancelEdit = () => {
+    setNoteDraft(null);
+    setLines(null);
+  };
+  const saveEdit = () => {
+    setSaving(true);
+    const call =
+      noteDraft != null
+        ? invoke("save_note", { id: meeting.id, text: noteDraft })
+        : invoke("save_transcript_lines", { id: meeting.id, texts: (lines ?? []).map((l) => l.text) });
+    call
+      .then(() => {
+        cancelEdit();
+        setLoadCount((n) => n + 1);
+        onChanged();
+      })
+      .catch((e) => onError(String(e)))
+      .finally(() => setSaving(false));
+  };
+
+  const rerun = (from: "note" | "transcript") => {
+    setConfirm(null);
+    act("rerun_meeting", { from });
+  };
 
   return (
     <div className="detail">
@@ -160,7 +218,7 @@ function MeetingDetail({
         </div>
         <div className="actions">
           {meeting.state === "failed" && (
-            <button className="primary" onClick={() => act("retry_meeting", {})}>
+            <button className="primary" disabled={editing} onClick={() => act("retry_meeting", {})}>
               Thử lại
             </button>
           )}
@@ -169,16 +227,16 @@ function MeetingDetail({
           </button>
           <button
             className="secondary"
-            disabled={!meeting.canRerun || busy || !meeting.hasTranscript}
-            onClick={() => act("rerun_meeting", { from: "note" })}
+            disabled={!meeting.canRerun || busy || !meeting.hasTranscript || editing}
+            onClick={() => setConfirm("note")}
             title="Chạy lại AI tóm tắt từ transcript hiện có"
           >
             Tạo lại ghi chú
           </button>
           <button
             className="secondary"
-            disabled={!meeting.canRerun || busy || !meeting.hasAudio}
-            onClick={() => act("rerun_meeting", { from: "transcript" })}
+            disabled={!meeting.canRerun || busy || !meeting.hasAudio || editing}
+            onClick={() => setConfirm("transcript")}
             title={
               meeting.hasAudio
                 ? "Nhận dạng giọng nói lại từ file ghi âm, rồi tạo ghi chú"
@@ -189,32 +247,105 @@ function MeetingDetail({
           </button>
         </div>
       </header>
+      {confirm && !editing && (
+        <div className="confirm">
+          <span>
+            {confirm === "note"
+              ? "Ghi chú hiện tại, kể cả phần bạn đã sửa tay, sẽ bị thay bằng ghi chú AI mới."
+              : "Transcript và ghi chú hiện tại, kể cả phần bạn đã sửa tay, sẽ bị thay bằng bản tạo lại từ file ghi âm."}
+          </span>
+          <button className="primary" onClick={() => rerun(confirm)}>
+            Tạo lại
+          </button>
+          <button className="secondary" onClick={() => setConfirm(null)}>
+            Huỷ
+          </button>
+        </div>
+      )}
       <div className="subtabs">
-        <button className={view === "note" ? "tab active" : "tab"} onClick={() => setView("note")}>
+        <button className={view === "note" ? "tab active" : "tab"} disabled={editing} onClick={() => setView("note")}>
           Ghi chú
         </button>
-        <button className={view === "transcript" ? "tab active" : "tab"} onClick={() => setView("transcript")}>
+        <button
+          className={view === "transcript" ? "tab active" : "tab"}
+          disabled={editing}
+          onClick={() => setView("transcript")}
+        >
           Transcript
         </button>
         {meeting.hasRaw && (
           <button
             className={view === "raw" ? "tab active" : "tab"}
+            disabled={editing}
             onClick={() => setView("raw")}
             title="Transcript trước khi AI sửa chính tả"
           >
             Bản gốc
           </button>
         )}
+        <span className="spacer" />
+        {editing ? (
+          <>
+            <button className="secondary" disabled={saving} onClick={cancelEdit}>
+              Huỷ
+            </button>
+            <button className="primary" disabled={saving} onClick={saveEdit}>
+              {saving ? "Đang lưu…" : "Lưu"}
+            </button>
+          </>
+        ) : (
+          <button
+            className="secondary"
+            disabled={!canEdit}
+            onClick={startEdit}
+            title={canEdit ? "Sửa trực tiếp nội dung" : "Chỉ sửa được khi cuộc họp đã xử lý xong"}
+          >
+            Sửa
+          </button>
+        )}
       </div>
       <div className="doc">
-        {text === "" ? (
+        {noteDraft != null ? (
+          <>
+            <p className="muted hint">
+              Định dạng Markdown: <code>## Tiêu đề</code>, <code>- gạch đầu dòng</code>, <code>**đậm**</code>.
+            </p>
+            <textarea
+              className="editor"
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              spellCheck={false}
+              autoFocus
+            />
+          </>
+        ) : lines != null ? (
+          <>
+            <p className="muted hint">Sửa nội dung từng câu. Xoá trống một câu để bỏ câu đó.</p>
+            <div className="tlines">
+              {lines.map((l, i) => (
+                <div className="tline" key={i}>
+                  <span className="tmeta">
+                    [{formatClock(l.startMs)}] {l.speaker}
+                  </span>
+                  <textarea
+                    rows={Math.max(1, Math.ceil(l.text.length / 90))}
+                    value={l.text}
+                    onChange={(e) =>
+                      setLines((cur) => cur && cur.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          </>
+        ) : text === "" ? (
           <p className="placeholder">
             {view === "note" ? "Chưa có ghi chú." : view === "raw" ? "Không có bản gốc." : "Chưa có transcript."}
             {busy && " Đang xử lý…"}
           </p>
         ) : view === "note" ? (
           <div className="markdown">
-            <Markdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={SAFE_ELEMENTS} unwrapDisallowed>
+            <Markdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={BLOCKED_ELEMENTS} unwrapDisallowed>
               {text}
             </Markdown>
           </div>
@@ -226,7 +357,7 @@ function MeetingDetail({
   );
 }
 
-type AppSettings = { glossary: string; correctTranscript: boolean };
+type AppSettings = { glossary: string; correctTranscript: boolean; llmModel: string };
 
 function AccuracySettings({ onError }: { onError: (e: string) => void }) {
   const [saved, setSaved] = useState<AppSettings | null>(null);
@@ -242,8 +373,8 @@ function AccuracySettings({ onError }: { onError: (e: string) => void }) {
       .catch((e) => onError(String(e)));
   }, [onError]);
 
-  const save = (next: AppSettings) =>
-    invoke<AppSettings>("set_settings", { settings: next })
+  const save = (patch: Partial<AppSettings>) =>
+    invoke<AppSettings>("set_settings", { patch })
       .then((s) => {
         setSaved(s);
         setGlossary(s.glossary);
@@ -274,7 +405,7 @@ function AccuracySettings({ onError }: { onError: (e: string) => void }) {
         <button
           className="primary"
           disabled={glossary === saved.glossary}
-          onClick={() => save({ ...saved, glossary })}
+          onClick={() => save({ glossary })}
         >
           Lưu từ điển
         </button>
@@ -284,13 +415,120 @@ function AccuracySettings({ onError }: { onError: (e: string) => void }) {
         <input
           type="checkbox"
           checked={saved.correctTranscript}
-          onChange={(e) => save({ ...saved, glossary: saved.glossary, correctTranscript: e.target.checked })}
+          onChange={(e) => save({ correctTranscript: e.target.checked })}
         />{" "}
         AI sửa chính tả, dấu câu và từ nghe nhầm trong transcript (bản gốc vẫn được giữ, xem ở tab “Bản gốc”)
       </label>
       <p className="muted">
         Nhận dạng giọng nói dùng beam search và ngữ cảnh câu trước để chính xác hơn (chậm hơn khoảng 1,5–2 lần so với
         trước).
+      </p>
+    </section>
+  );
+}
+
+type LlmChoice = { name: string; sizeGb: number; minRamGb: number; license: string; note: string; installed: boolean };
+type LlmModels = {
+  catalog: LlmChoice[];
+  otherInstalled: string[];
+  selected: string;
+  ollamaRunning: boolean;
+  pulling: [string, number, number] | null;
+  pullError: string | null;
+};
+
+function LlmSettings({ onError }: { onError: (e: string) => void }) {
+  const [models, setModels] = useState<LlmModels | null>(null);
+
+  const load = useCallback(() => {
+    invoke<LlmModels>("llm_models")
+      .then(setModels)
+      .catch((e) => onError(String(e)));
+  }, [onError]);
+
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, 2000);
+    return () => window.clearInterval(t);
+  }, [load]);
+
+  if (!models) return null;
+  const select = (name: string) =>
+    invoke("set_settings", { patch: { llmModel: name } })
+      .then(load)
+      .catch((e) => onError(String(e)));
+  const pull = (name: string) =>
+    invoke("pull_llm_model", { name })
+      .then(load)
+      .catch((e) => onError(String(e)));
+  const pulling = models.pulling;
+  const pct = pulling && pulling[2] > 0 ? Math.floor((pulling[1] * 100) / pulling[2]) : null;
+  const selectedInstalled =
+    models.catalog.some((m) => m.name === models.selected && m.installed) || models.otherInstalled.includes(models.selected);
+
+  return (
+    <section>
+      <h2>AI viết biên bản và sửa chính tả (chạy trên máy qua Ollama)</h2>
+      {!models.ollamaRunning && (
+        <p>
+          ⚠️ Chưa kết nối được Ollama. Cài Ollama từ <span className="code">ollama.com</span> rồi mở lại trang này; app tự
+          khởi động Ollama khi cần.
+        </p>
+      )}
+      {models.ollamaRunning && !selectedInstalled && (
+        <p className="error-text">Model đang chọn ({models.selected}) chưa được tải — bấm “Tải” bên dưới.</p>
+      )}
+      <div className="models">
+        {models.catalog.map((m) => {
+          const isPulling = pulling?.[0] === m.name;
+          return (
+            <label key={m.name} className={m.name === models.selected ? "model selected" : "model"}>
+              <input
+                type="radio"
+                name="llm"
+                checked={m.name === models.selected}
+                onChange={() => select(m.name)}
+              />
+              <div className="info">
+                <div className="name">{m.name}</div>
+                <div>{m.note}</div>
+                <div className="meta">
+                  {m.sizeGb} GB · nên có từ {m.minRamGb} GB RAM · giấy phép {m.license}
+                </div>
+              </div>
+              {m.installed ? (
+                <span className="badge done">Đã tải</span>
+              ) : (
+                <button
+                  className="secondary"
+                  disabled={pulling != null}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    pull(m.name);
+                  }}
+                >
+                  {isPulling ? (pct != null ? `Đang tải… ${pct}%` : "Đang tải…") : "Tải"}
+                </button>
+              )}
+            </label>
+          );
+        })}
+        {models.otherInstalled.map((name) => (
+          <label key={name} className={name === models.selected ? "model selected" : "model"}>
+            <input type="radio" name="llm" checked={name === models.selected} onChange={() => select(name)} />
+            <div className="info">
+              <div className="name">{name}</div>
+              <div className="meta">Model bạn tự tải bằng Ollama — chất lượng biên bản chưa được kiểm tra.</div>
+            </div>
+            <span className="badge done">Đã tải</span>
+          </label>
+        ))}
+      </div>
+      {models.pullError && <p className="error-text">{models.pullError}</p>}
+      <p className="muted">
+        Tất cả model đều miễn phí và chạy hoàn toàn trên máy. Model lớn hơn viết biên bản tốt hơn nhưng chậm hơn và
+        cần nhiều RAM hơn. Đổi model chỉ áp dụng cho các cuộc họp xử lý sau đó; muốn làm lại ghi chú cũ, bấm “Tạo lại ghi
+        chú”. Model đã tải chiếm dung lượng ổ đĩa; xoá bằng lệnh <span className="code">ollama rm tên-model</span>.
       </p>
     </section>
   );
@@ -350,18 +588,7 @@ function Settings({ onError }: { onError: (e: string) => void }) {
         )}
         {status.downloadError && <p className="error-text">{status.downloadError}</p>}
       </section>
-      <section>
-        <h2>Tóm tắt cuộc họp (Ollama · {status.ollamaModel})</h2>
-        {status.ollamaReady ? (
-          <p>✅ Ollama đang chạy và đã có model.</p>
-        ) : (
-          <>
-            <p>⚠️ Chưa kết nối được Ollama hoặc chưa có model. Cài Ollama rồi chạy trong Terminal:</p>
-            <pre className="code">ollama pull {status.ollamaModel}</pre>
-            <p className="muted">App tự khởi động `ollama serve` khi cần tóm tắt.</p>
-          </>
-        )}
-      </section>
+      <LlmSettings onError={onError} />
       <AccuracySettings onError={onError} />
       <section>
         <h2>Khởi động</h2>

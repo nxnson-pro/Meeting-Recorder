@@ -5,7 +5,7 @@
 //! socket operation has a timeout. HTTP/1.0 makes the server close the connection after
 //! one plain (non-chunked) response, so reading to EOF is enough.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -15,12 +15,59 @@ use serde_json::{json, Value};
 
 use crate::{AiError, Result};
 
-/// The only model the app sends meeting content to.
+/// Model used until the user picks another one (prompts were tuned on it).
 pub const DEFAULT_MODEL: &str = "qwen2.5:7b-instruct";
-/// Models allowed in settings (the summary prompts are tuned for these).
-/// Only Apache-2.0 sizes: qwen2.5 3B is under a research-only licence.
-pub const ALLOWED_MODELS: &[&str] = &["qwen2.5:7b-instruct", "qwen2.5:14b-instruct"];
 pub const DEFAULT_PORT: u16 = 11434;
+
+/// A free model the settings page offers, with what the user needs to choose.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmChoice {
+    pub name: &'static str,
+    pub size_gb: f32,
+    /// RAM the Mac should have for the model to run comfortably next to other apps.
+    pub min_ram_gb: u32,
+    pub license: &'static str,
+    pub note: &'static str,
+}
+
+/// Open-weight models that handle Vietnamese well, all free to use. Licences that allow
+/// research only (e.g. qwen2.5 3B) are left out on purpose.
+pub const LLM_CATALOG: &[LlmChoice] = &[
+    LlmChoice { name: "qwen2.5:7b-instruct", size_gb: 4.7, min_ram_gb: 16, license: "Apache 2.0", note: "Mặc định. Tiếng Việt tốt, cân bằng tốc độ và chất lượng." },
+    LlmChoice { name: "qwen3:8b", size_gb: 5.2, min_ram_gb: 16, license: "Apache 2.0", note: "Thế hệ mới hơn, hiểu ngữ cảnh tốt hơn, tốc độ tương đương." },
+    LlmChoice { name: "qwen2.5:14b-instruct", size_gb: 9.0, min_ram_gb: 32, license: "Apache 2.0", note: "Chính xác hơn, chậm khoảng 2 lần." },
+    LlmChoice { name: "qwen3:14b", size_gb: 9.3, min_ram_gb: 32, license: "Apache 2.0", note: "Chất lượng cao nhất trong danh sách, chậm khoảng 2 lần." },
+    LlmChoice { name: "gemma3:12b", size_gb: 8.1, min_ram_gb: 24, license: "Gemma Terms of Use", note: "Của Google, đa ngôn ngữ tốt. Miễn phí, có điều khoản sử dụng riêng." },
+    LlmChoice { name: "qwen3:4b", size_gb: 2.5, min_ram_gb: 8, license: "Apache 2.0", note: "Nhẹ, cho máy 8 GB RAM. Biên bản sơ sài hơn." },
+    LlmChoice { name: "gemma3:4b", size_gb: 3.3, min_ram_gb: 8, license: "Gemma Terms of Use", note: "Nhẹ, cho máy 8 GB RAM. Miễn phí, có điều khoản sử dụng riêng." },
+];
+
+/// Ollama "cloud" models (`gpt-oss:120b-cloud`, `…:cloud`) run on Ollama's servers: the
+/// transcript would leave the machine, so they are never accepted.
+pub fn is_cloud_model(name: &str) -> bool {
+    let tag = name.rsplit_once(':').map(|(_, t)| t).unwrap_or("");
+    tag == "cloud" || tag.ends_with("-cloud") || name.ends_with("-cloud")
+}
+
+/// Ollama model names: `name[:tag]`, optionally `namespace/name`. Nothing that could be a
+/// path, URL or JSON break-out, and no cloud model.
+pub fn valid_model_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    !is_cloud_model(name)
+        && name.len() <= 100
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | ':' | '/'))
+        && !name.contains("..")
+        && !name.contains("//")
+        && name.matches(':').count() <= 1
+}
+
+/// `llama3.1` and `llama3.1:latest` are the same model in Ollama.
+fn same_model(a: &str, b: &str) -> bool {
+    let full = |n: &str| if n.contains(':') { n.to_owned() } else { format!("{n}:latest") };
+    full(a) == full(b)
+}
 
 /// Upper bound on the HTTP response we accept (JSON envelope around the model output).
 const MAX_RESPONSE_BYTES: usize = MAX_LLM_OUTPUT_BYTES * 2 + 64 * 1024;
@@ -47,10 +94,10 @@ pub struct OllamaClient {
 }
 
 impl OllamaClient {
-    /// Errors if `model` is not in [`ALLOWED_MODELS`].
+    /// Errors if `model` is not a well-formed Ollama model name.
     pub fn new(model: &str, port: u16) -> Result<Self> {
-        if !ALLOWED_MODELS.contains(&model) {
-            return Err(AiError::Llm(format!("model not allowed: {model}")));
+        if !valid_model_name(model) {
+            return Err(AiError::Llm(format!("invalid model name: {model}")));
         }
         Ok(Self {
             port,
@@ -70,15 +117,108 @@ impl OllamaClient {
 
     /// True if the server answers and has the model pulled.
     pub fn is_ready(&self) -> Result<bool> {
-        let body = match self.request("GET", "/api/tags", None, Duration::from_secs(5)) {
-            Ok(b) => b,
-            Err(AiError::LlmUnavailable(_)) => return Ok(false),
-            Err(e) => return Err(e),
-        };
+        match self.installed_models() {
+            Ok(models) => Ok(models.iter().any(|m| same_model(m, &self.model))),
+            Err(AiError::LlmUnavailable(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Fails unless the model runs on this machine. Ollama can proxy a model to a remote host
+    /// (cloud models, `remote_host` in its manifest) whatever its name: the transcript would
+    /// leave the machine. Checked before any meeting content is sent; fails closed.
+    pub fn ensure_local_model(&self) -> Result<()> {
+        let body = serde_json::to_vec(&json!({ "model": self.model })).map_err(|e| AiError::Llm(e.to_string()))?;
+        let resp = self.request("POST", "/api/show", Some(&body), Duration::from_secs(10))?;
+        let v: Value = serde_json::from_slice(&resp).map_err(|e| AiError::Llm(format!("bad /api/show: {e}")))?;
+        let remote = !v["remote_host"].is_null() || !v["remote_model"].is_null();
+        let local_weights = v["details"]["format"].as_str().is_some_and(|f| !f.is_empty());
+        if remote || !local_weights {
+            return Err(AiError::Llm(format!("{} không chạy trên máy (model cloud/remote), không dùng được", self.model)));
+        }
+        Ok(())
+    }
+
+    /// True if an Ollama server answers on the port (whatever models it has).
+    pub fn server_up(&self) -> bool {
+        self.installed_models().is_ok()
+    }
+
+    /// Names of the models already pulled. `LlmUnavailable` if the server is not running.
+    pub fn installed_models(&self) -> Result<Vec<String>> {
+        let body = self.request("GET", "/api/tags", None, Duration::from_secs(5))?;
         let v: Value = serde_json::from_slice(&body).map_err(|e| AiError::Llm(format!("bad /api/tags: {e}")))?;
         Ok(v["models"]
             .as_array()
-            .is_some_and(|ms| ms.iter().any(|m| m["name"].as_str() == Some(self.model.as_str()))))
+            .map(|ms| {
+                ms.iter()
+                    // a model proxied to a remote host would send the transcript off the machine
+                    .filter(|m| m["remote_host"].is_null() && m["remote_model"].is_null())
+                    .filter_map(|m| m["name"].as_str())
+                    .filter(|n| valid_model_name(n))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Downloads this client's model through the local server (`/api/pull`), reporting
+    /// (bytes done, total) of the layer being downloaded. Ollama streams one JSON object per
+    /// line; with HTTP/1.0 the body is plain and ends when the server closes the connection.
+    pub fn pull(&self, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+        let mut stream = TcpStream::connect_timeout(&self.addr(), self.connect_timeout)
+            .map_err(|e| AiError::LlmUnavailable(e.to_string()))?;
+        // Long pauses happen while a layer is verified; a dead server still ends the pull.
+        stream.set_read_timeout(Some(Duration::from_secs(600)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+        let body = serde_json::to_vec(&json!({ "model": self.model, "stream": true })).map_err(|e| AiError::Llm(e.to_string()))?;
+        let head = format!(
+            "POST /api/pull HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            self.port,
+            body.len()
+        );
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(&body)?;
+        stream.flush()?;
+
+        let mut reader = BufReader::new(stream.take(MAX_PULL_STREAM_BYTES));
+        let mut line = String::new();
+        read_capped_line(&mut reader, &mut line)?;
+        let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        loop {
+            line.clear();
+            if read_capped_line(&mut reader, &mut line)? == 0 {
+                return Err(AiError::Llm("malformed HTTP response".into()));
+            }
+            if line == "\r\n" || line == "\n" {
+                break; // end of headers
+            }
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                return Err(AiError::Llm("unexpected chunked response".into()));
+            }
+        }
+        let mut done = false;
+        loop {
+            line.clear();
+            if read_capped_line(&mut reader, &mut line)? == 0 {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
+            if let Some(err) = v["error"].as_str() {
+                return Err(AiError::Llm(err.chars().take(200).collect()));
+            }
+            if let (Some(c), Some(t)) = (v["completed"].as_u64(), v["total"].as_u64()) {
+                progress(c, t);
+            }
+            if v["status"].as_str() == Some("success") {
+                done = true;
+            }
+        }
+        if status != 200 {
+            return Err(AiError::Llm(format!("HTTP {status}")));
+        }
+        if done { Ok(()) } else { Err(AiError::Llm("pull ended before success".into())) }
     }
 
     /// One HTTP/1.0 exchange; returns the body of a 200 response.
@@ -107,6 +247,22 @@ impl OllamaClient {
         }
         parse_response(&raw)
     }
+}
+
+/// Progress lines of a pull (each ~100 bytes) for a multi-GB model stay far below this.
+const MAX_PULL_STREAM_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PULL_LINE_BYTES: u64 = 64 * 1024;
+
+/// `read_line` that refuses a line longer than [`MAX_PULL_LINE_BYTES`].
+fn read_capped_line(reader: &mut impl BufRead, line: &mut String) -> Result<usize> {
+    let n = reader
+        .take(MAX_PULL_LINE_BYTES)
+        .read_line(line)
+        .map_err(|e| AiError::Llm(format!("reading response: {e}")))?;
+    if n as u64 == MAX_PULL_LINE_BYTES && !line.ends_with('\n') {
+        return Err(AiError::Llm("response line too long".into()));
+    }
+    Ok(n)
 }
 
 /// Splits an HTTP/1.x response; returns the body if the status is 200.
@@ -147,6 +303,11 @@ impl ChatModel for OllamaClient {
                 "temperature": 0.2,
             }
         });
+        let mut request = request;
+        if self.model.starts_with("qwen3") {
+            // Qwen3 "thinks" aloud first unless told not to; the JSON schema leaves no room.
+            request["think"] = json!(false);
+        }
         let body = serde_json::to_vec(&request).map_err(|e| AiError::Llm(e.to_string()))?;
         let resp = self.request("POST", "/api/chat", Some(&body), self.read_timeout)?;
         let v: Value = serde_json::from_slice(&resp).map_err(|e| AiError::Llm(format!("bad /api/chat JSON: {e}")))?;
@@ -200,9 +361,78 @@ mod tests {
     }
 
     #[test]
-    fn only_allowed_models() {
-        assert!(OllamaClient::new("qwen2.5:7b-instruct", DEFAULT_PORT).is_ok());
-        assert!(matches!(OllamaClient::new("evil/model", DEFAULT_PORT), Err(AiError::Llm(_))));
+    fn model_names_are_validated() {
+        for ok in ["qwen2.5:7b-instruct", "qwen3:8b", "gemma3:12b", "llama3.1", "library/qwen3:14b", "hf.co/user/model:q4_k_m"] {
+            assert!(valid_model_name(ok), "{ok}");
+        }
+        for bad in ["gpt-oss:120b-cloud", "qwen3-coder:480b-cloud", "kimi:cloud", "x-cloud", "", "Qwen3", "../etc", "a b", "x\"y", "a:b:c", "http://x", "-rm", &"a".repeat(101)] {
+            assert!(!valid_model_name(bad), "{bad}");
+        }
+        assert!(matches!(OllamaClient::new("bad name", DEFAULT_PORT), Err(AiError::Llm(_))));
+        for m in LLM_CATALOG {
+            assert!(valid_model_name(m.name), "{}", m.name);
+        }
+        assert_eq!(LLM_CATALOG[0].name, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn remote_models_are_not_listed() {
+        let (port, h) = serve_once(
+            "HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"qwen3:8b\"},{\"name\":\"gpt-oss:20b\",\"remote_host\":\"https://ollama.com:443\",\"remote_model\":\"gpt-oss:20b\"},{\"name\":\"deepseek:671b-cloud\"}]}",
+        );
+        let c = OllamaClient::new(DEFAULT_MODEL, port).unwrap();
+        assert_eq!(c.installed_models().unwrap(), vec!["qwen3:8b".to_owned()]);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn remote_model_is_refused_before_chat() {
+        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"remote_host\":\"https://ollama.com:443\",\"remote_model\":\"gpt-oss:20b\",\"details\":{}}");
+        assert!(OllamaClient::new("mymodel:latest", port).unwrap().ensure_local_model().is_err());
+        h.join().unwrap();
+        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"details\":{\"format\":\"gguf\",\"family\":\"qwen2\"}}");
+        OllamaClient::new(DEFAULT_MODEL, port).unwrap().ensure_local_model().unwrap();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn latest_tag_is_implicit() {
+        assert!(same_model("llama3.1", "llama3.1:latest"));
+        assert!(!same_model("qwen3:8b", "qwen3:14b"));
+    }
+
+    #[test]
+    fn pull_reports_progress_and_success() {
+        let (port, h) = serve_once(
+            "HTTP/1.0 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{\"status\":\"pulling manifest\"}\n{\"status\":\"pulling ab\",\"total\":100,\"completed\":40}\n{\"status\":\"pulling ab\",\"total\":100,\"completed\":100}\n{\"status\":\"success\"}\n",
+        );
+        let c = OllamaClient::new("qwen3:8b", port).unwrap();
+        let mut seen = Vec::new();
+        c.pull(&mut |d, t| seen.push((d, t))).unwrap();
+        assert_eq!(seen, vec![(40, 100), (100, 100)]);
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /api/pull HTTP/1.0\r\n"), "{req}");
+        assert!(req.contains("\"model\":\"qwen3:8b\""), "{req}");
+    }
+
+    #[test]
+    fn pull_error_is_reported() {
+        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"status\":\"pulling manifest\"}\n{\"error\":\"pull model manifest: file does not exist\"}\n");
+        let c = OllamaClient::new("nope:1b", port).unwrap();
+        let err = c.pull(&mut |_, _| {}).unwrap_err();
+        assert!(matches!(&err, AiError::Llm(m) if m.contains("does not exist")), "{err}");
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn qwen3_is_asked_not_to_think() {
+        let ok = "HTTP/1.0 200 OK\r\n\r\n{\"message\":{\"content\":\"{}\"}}";
+        let (port, h) = serve_once(ok);
+        OllamaClient::new("qwen3:8b", port).unwrap().chat(&[], &json!({}), false).unwrap();
+        assert!(h.join().unwrap().contains("\"think\":false"));
+        let (port, h) = serve_once(ok);
+        OllamaClient::new("gemma3:4b", port).unwrap().chat(&[], &json!({}), false).unwrap();
+        assert!(!h.join().unwrap().contains("\"think\""));
     }
 
     #[test]

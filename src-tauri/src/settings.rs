@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use mr_ai::ollama::{valid_model_name, DEFAULT_MODEL};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -17,11 +18,13 @@ pub struct Settings {
     pub glossary: String,
     /// Proofread the transcript with the local LLM before the note is written.
     pub correct_transcript: bool,
+    /// Ollama model used for proofreading and the meeting note.
+    pub llm_model: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { glossary: String::new(), correct_transcript: true }
+        Self { glossary: String::new(), correct_transcript: true, llm_model: DEFAULT_MODEL.to_owned() }
     }
 }
 
@@ -36,6 +39,9 @@ impl Settings {
             out.extend(part.chars().filter(|c| !c.is_control()));
         }
         self.glossary = out.chars().take(MAX_GLOSSARY_CHARS).collect::<String>().trim().to_owned();
+        if !valid_model_name(&self.llm_model) {
+            self.llm_model = DEFAULT_MODEL.to_owned();
+        }
         self
     }
 }
@@ -60,12 +66,17 @@ impl SettingsStore {
         self.current.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn set(&self, new: Settings) -> Result<Settings, String> {
-        let new = new.sanitized();
+        self.update(|_| new)
+    }
+
+    /// Read-modify-write under one lock, so two concurrent changes cannot drop each other.
+    pub fn update(&self, change: impl FnOnce(Settings) -> Settings) -> Result<Settings, String> {
+        let mut current = self.current.lock().map_err(|_| "lock")?;
+        let new = change(current.clone()).sanitized();
         save(&self.path, &new)?;
-        if let Ok(mut s) = self.current.lock() {
-            *s = new.clone();
-        }
+        *current = new.clone();
         Ok(new)
     }
 }
@@ -85,10 +96,39 @@ pub async fn get_settings(store: State<'_, SettingsStore>) -> Result<Settings, S
     Ok(store.get())
 }
 
+/// Fields to change; the others keep their saved value (so two parts of the settings page
+/// cannot overwrite each other's changes).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPatch {
+    pub glossary: Option<String>,
+    pub correct_transcript: Option<bool>,
+    pub llm_model: Option<String>,
+}
+
+impl Settings {
+    fn patched(mut self, patch: SettingsPatch) -> Self {
+        if let Some(g) = patch.glossary {
+            self.glossary = g;
+        }
+        if let Some(c) = patch.correct_transcript {
+            self.correct_transcript = c;
+        }
+        if let Some(m) = patch.llm_model {
+            self.llm_model = m;
+        }
+        self
+    }
+}
+
 /// Returns the settings as saved (sanitized), so the UI shows what is really used.
 #[tauri::command]
-pub async fn set_settings(store: State<'_, SettingsStore>, settings: Settings) -> Result<Settings, String> {
-    store.set(settings)
+pub async fn set_settings(store: State<'_, SettingsStore>, patch: SettingsPatch) -> Result<Settings, String> {
+    // an invalid model name would silently fall back to the default: refuse it instead
+    if patch.llm_model.as_deref().is_some_and(|m| !valid_model_name(m)) {
+        return Err("tên model không hợp lệ".into());
+    }
+    store.update(|s| s.patched(patch))
 }
 
 #[cfg(test)]
@@ -103,7 +143,11 @@ mod tests {
         assert_eq!(store.get(), Settings::default());
         assert!(store.get().correct_transcript);
         let saved = store
-            .set(Settings { glossary: " Minh\nKubernetes \r\n\n QA\u{7}, iOS ".into(), correct_transcript: false })
+            .set(Settings {
+                glossary: " Minh\nKubernetes \r\n\n QA\u{7}, iOS ".into(),
+                correct_transcript: false,
+                llm_model: "qwen3:8b".into(),
+            })
             .unwrap();
         assert_eq!(saved.glossary, "Minh, Kubernetes, QA, iOS");
         assert_eq!(SettingsStore::load(path).get(), saved);
@@ -116,13 +160,27 @@ mod tests {
         std::fs::write(&path, "{not json").unwrap();
         let store = SettingsStore::load(path);
         assert_eq!(store.get(), Settings::default());
-        let saved = store.set(Settings { glossary: "ă".repeat(5000), correct_transcript: true }).unwrap();
+        let saved = store
+            .set(Settings { glossary: "ă".repeat(5000), correct_transcript: true, llm_model: "../evil model".into() })
+            .unwrap();
         assert_eq!(saved.glossary.chars().count(), MAX_GLOSSARY_CHARS);
+        assert_eq!(saved.llm_model, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn patch_changes_only_given_fields() {
+        let base = Settings { glossary: "Lan".into(), correct_transcript: false, llm_model: "qwen3:8b".into() };
+        let p: SettingsPatch = serde_json::from_str(r#"{"glossary":"Minh"}"#).unwrap();
+        let out = base.clone().patched(p);
+        assert_eq!((out.glossary.as_str(), out.correct_transcript, out.llm_model.as_str()), ("Minh", false, "qwen3:8b"));
+        let p: SettingsPatch = serde_json::from_str(r#"{"llmModel":"gemma3:4b"}"#).unwrap();
+        assert_eq!(base.patched(p).glossary, "Lan");
     }
 
     #[test]
     fn old_file_without_new_fields_keeps_defaults() {
         let s: Settings = serde_json::from_str(r#"{"glossary":"Lan"}"#).unwrap();
         assert!(s.correct_transcript);
+        assert_eq!(s.llm_model, DEFAULT_MODEL);
     }
 }

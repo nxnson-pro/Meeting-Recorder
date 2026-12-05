@@ -7,7 +7,8 @@
 use std::path::Path;
 
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
-use mr_ai::ollama::{OllamaClient, DEFAULT_MODEL, DEFAULT_PORT};
+use mr_ai::ollama::{LlmChoice, OllamaClient, DEFAULT_PORT, LLM_CATALOG};
+use mr_core::transcript::Segment;
 use mr_core::job::{JobStatus, MeetingMeta, Stage};
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use serde::Serialize;
@@ -15,7 +16,8 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::controller::Shared;
 use crate::jobs::JobQueue;
-use crate::models::Downloader;
+use crate::models::{Downloader, LlmPuller};
+use crate::settings::SettingsStore;
 use crate::recording::{read_meta, write_meta};
 
 /// Largest text file shown in the UI.
@@ -194,15 +196,21 @@ pub struct AiStatus {
     download: Option<(u64, u64)>,
     download_error: Option<String>,
     ollama_ready: bool,
-    ollama_model: &'static str,
+    ollama_model: String,
     meetings_dir: String,
     models_dir: String,
 }
 
 #[tauri::command]
-pub async fn ai_status(app: AppHandle, shared: State<'_, Shared>, dl: State<'_, Downloader>) -> Result<AiStatus, String> {
+pub async fn ai_status(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    dl: State<'_, Downloader>,
+    settings: State<'_, SettingsStore>,
+) -> Result<AiStatus, String> {
     let models = app.path().app_data_dir().map_err(|e| e.to_string())?.join("models");
-    let ollama_ready = OllamaClient::new(DEFAULT_MODEL, DEFAULT_PORT)
+    let llm = settings.get().llm_model;
+    let ollama_ready = OllamaClient::new(&llm, DEFAULT_PORT)
         .ok()
         .and_then(|c| c.is_ready().ok())
         .unwrap_or(false);
@@ -212,7 +220,7 @@ pub async fn ai_status(app: AppHandle, shared: State<'_, Shared>, dl: State<'_, 
         download: dl.progress(),
         download_error: dl.last_error(),
         ollama_ready,
-        ollama_model: DEFAULT_MODEL,
+        ollama_model: llm,
         meetings_dir: shared.meetings_root().display().to_string(),
         models_dir: models.display().to_string(),
     })
@@ -242,4 +250,219 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
     if enabled { launcher.enable() } else { launcher.disable() }.map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmModels {
+    /// Free models the app suggests, with whether each is already pulled.
+    catalog: Vec<CatalogRow>,
+    /// Other models the user pulled with Ollama themselves.
+    other_installed: Vec<String>,
+    selected: String,
+    ollama_running: bool,
+    /// (model, bytes done, total) while a pull runs.
+    pulling: Option<(String, u64, u64)>,
+    pull_error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogRow {
+    #[serde(flatten)]
+    choice: LlmChoice,
+    installed: bool,
+}
+
+/// Choices for the summary/proofreading model.
+#[tauri::command]
+pub async fn llm_models(settings: State<'_, SettingsStore>, puller: State<'_, LlmPuller>) -> Result<LlmModels, String> {
+    let client = OllamaClient::new(mr_ai::ollama::DEFAULT_MODEL, DEFAULT_PORT).map_err(|e| e.to_string())?;
+    // blocking socket call: keep it off the async workers so a stalled server cannot starve them
+    let installed = tauri::async_runtime::spawn_blocking(move || client.installed_models())
+        .await
+        .map_err(|e| e.to_string())?;
+    let ollama_running = installed.is_ok();
+    let installed = installed.unwrap_or_default();
+    let has = |name: &str| installed.iter().any(|m| m == name || *m == format!("{name}:latest"));
+    Ok(LlmModels {
+        catalog: LLM_CATALOG.iter().map(|c| CatalogRow { choice: *c, installed: has(c.name) }).collect(),
+        other_installed: installed
+            .iter()
+            .filter(|m| !LLM_CATALOG.iter().any(|c| c.name == m.as_str()))
+            // embedding models cannot chat
+            .filter(|m| !m.contains("embed"))
+            .cloned()
+            .collect(),
+        selected: settings.get().llm_model,
+        ollama_running,
+        pulling: puller.progress(),
+        pull_error: puller.last_error(),
+    })
+}
+
+/// Downloads a model with Ollama (only when the user clicks).
+#[tauri::command]
+pub async fn pull_llm_model(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    puller: State<'_, LlmPuller>,
+    name: String,
+) -> Result<(), String> {
+    // Only the suggested models: any other name could make Ollama fetch from an arbitrary
+    // registry host. Users can still `ollama pull` other models themselves.
+    if !LLM_CATALOG.iter().any(|c| c.name == name) {
+        return Err("chỉ tải được các model trong danh sách".into());
+    }
+    let root = shared.meetings_root();
+    let handle = app.clone();
+    let pulled = name.clone();
+    puller.start(name, move || {
+        // Notes that failed because the chosen model was missing are made now (the choice
+        // is read now: the user may have picked the model while it downloaded).
+        if handle.state::<SettingsStore>().get().llm_model == pulled {
+            crate::jobs::retry_failed(&handle, &root, Stage::Summarizing);
+        }
+    })
+}
+
+/// Largest note or transcript the editor saves (same as what the UI shows).
+const MAX_EDIT_BYTES: usize = MAX_TEXT_BYTES as usize;
+/// Longest single transcript line after editing.
+const MAX_LINE_CHARS: usize = 5000;
+
+/// Editing is allowed only when no job will touch the files again by itself: the meeting is
+/// done and not being processed. (A failed meeting is retried at launch or after a model
+/// download, which would overwrite the edit.) Rerunning is a user action that the UI
+/// disables while editing and confirms before replacing edited text.
+fn editable(root: &Path, id: &MeetingId, jobs: &JobQueue) -> Result<(), String> {
+    if jobs.busy().as_deref() == Some(id.as_str()) {
+        return Err("cuộc họp đang được xử lý, đợi xong rồi sửa".into());
+    }
+    match read_meta(root, id)?.status {
+        JobStatus::Done => Ok(()),
+        _ => Err("chỉ sửa được khi cuộc họp đã xử lý xong".into()),
+    }
+}
+
+/// Saves the note edited by the user (Markdown).
+#[tauri::command]
+pub async fn save_note(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String, text: String) -> Result<(), String> {
+    let id = parse_id(&id)?;
+    let root = shared.meetings_root();
+    editable(&root, &id, &jobs)?;
+    if text.len() > MAX_EDIT_BYTES {
+        return Err("ghi chú quá dài".into());
+    }
+    let text = if text.ends_with('\n') { text } else { format!("{text}\n") };
+    write_text_atomic(&meeting_file(&root, &id, FileKind::Note), &text)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptLine {
+    speaker: &'static str,
+    start_ms: u64,
+    text: String,
+}
+
+/// The transcript as lines (speaker and time fixed, text editable).
+#[tauri::command]
+pub async fn get_transcript_lines(shared: State<'_, Shared>, id: String) -> Result<Vec<TranscriptLine>, String> {
+    let id = parse_id(&id)?;
+    let segments = read_segments(&shared.meetings_root().join(id.as_str()))?;
+    Ok(segments
+        .into_iter()
+        .map(|s| TranscriptLine { speaker: s.speaker.label(), start_ms: s.start_ms, text: s.text })
+        .collect())
+}
+
+/// Saves edited transcript text: one entry per existing line, in order; an empty entry
+/// deletes that line. Speakers and times are kept, so the note can be made again from it.
+#[tauri::command]
+pub async fn save_transcript_lines(
+    shared: State<'_, Shared>,
+    jobs: State<'_, JobQueue>,
+    id: String,
+    texts: Vec<String>,
+) -> Result<(), String> {
+    let id = parse_id(&id)?;
+    let root = shared.meetings_root();
+    editable(&root, &id, &jobs)?;
+    let dir = root.join(id.as_str());
+    let segments = apply_line_edits(read_segments(&dir)?, texts)?;
+    mr_ai::pipeline::write_transcript_files(&dir, &segments).map_err(|e| e.to_string())
+}
+
+fn read_segments(dir: &Path) -> Result<Vec<Segment>, String> {
+    let path = dir.join("transcript.json");
+    match std::fs::metadata(&path) {
+        Err(_) => return Err("chưa có transcript".into()),
+        Ok(m) if m.len() > MAX_TEXT_BYTES => return Err("transcript quá lớn".into()),
+        Ok(_) => {}
+    }
+    let raw = std::fs::read(&path).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&raw).map_err(|e| format!("transcript.json hỏng: {e}"))
+}
+
+fn apply_line_edits(segments: Vec<Segment>, texts: Vec<String>) -> Result<Vec<Segment>, String> {
+    if texts.len() != segments.len() {
+        return Err("transcript đã thay đổi, mở lại rồi sửa".into());
+    }
+    if texts.iter().map(String::len).sum::<usize>() > MAX_EDIT_BYTES {
+        return Err("transcript quá dài".into());
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for (mut seg, text) in segments.into_iter().zip(texts) {
+        // one line per segment: line breaks and control characters become spaces
+        let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() {
+            continue;
+        }
+        if clean.chars().count() > MAX_LINE_CHARS {
+            return Err(format!("một câu dài quá {MAX_LINE_CHARS} ký tự, hãy tách bớt"));
+        }
+        seg.text = clean;
+        out.push(seg);
+    }
+    Ok(out)
+}
+
+fn write_text_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("edit.tmp");
+    let result = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        // e.g. note.md open in another program on Windows
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(|e| format!("không lưu được (file đang mở ở chương trình khác?): {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mr_core::transcript::Speaker;
+
+    fn seg(speaker: Speaker, start_ms: u64, text: &str) -> Segment {
+        Segment { speaker, start_ms, end_ms: start_ms + 1000, text: text.into() }
+    }
+
+    #[test]
+    fn line_edits_keep_speakers_and_times() {
+        let segs = vec![seg(Speaker::Me, 0, "xin chao"), seg(Speaker::Others, 2000, "ok"), seg(Speaker::Me, 4000, "bye")];
+        let out = apply_line_edits(segs, vec!["Xin chào\nmọi người ".into(), "  ".into(), "Tạm biệt\u{7}!".into()]).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0].speaker, out[0].start_ms, out[0].text.as_str()), (Speaker::Me, 0, "Xin chào mọi người"));
+        assert_eq!((out[1].start_ms, out[1].text.as_str()), (4000, "Tạm biệt !"));
+        let too_long = apply_line_edits(vec![seg(Speaker::Me, 0, "a")], vec!["x".repeat(MAX_LINE_CHARS + 1)]);
+        assert!(too_long.is_err());
+    }
+
+    #[test]
+    fn line_count_must_match() {
+        let segs = vec![seg(Speaker::Me, 0, "a")];
+        assert!(apply_line_edits(segs.clone(), vec![]).is_err());
+        assert!(apply_line_edits(segs, vec!["a".into(), "b".into()]).is_err());
+    }
 }
