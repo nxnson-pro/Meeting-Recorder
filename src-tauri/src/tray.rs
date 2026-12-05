@@ -46,12 +46,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                     let _ = std::fs::create_dir_all(&root);
                     let _ = crate::commands::reveal(&root);
                 }
-                "quit" => {
-                    if shared.is_recording() {
-                        dispatch(app, Event::ManualStop { at_ms: shared.now_ms() });
-                    }
-                    app.exit(0);
-                }
+                "quit" => self::quit(app),
                 _ => {}
             }
         })
@@ -82,4 +77,13 @@ pub fn refresh(app: &AppHandle, elapsed: Option<u64>) {
         let _ = tray.set_title(title);
         let _ = tray.set_tooltip(Some(tooltip));
     }
+}
+
+/// Stops a running recording, then exits (tray item and the app menu's Cmd+Q).
+pub fn quit(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    if shared.is_recording() {
+        dispatch(app, Event::ManualStop { at_ms: shared.now_ms() });
+    }
+    app.exit(0);
 }

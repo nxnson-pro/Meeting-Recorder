@@ -87,6 +87,8 @@ pub fn run() {
             retention::spawn(root.clone(), data.join("retention-last-run.txt"));
             app.manage(jobs::JobQueue::start(app.handle().clone(), root, data.join("models")));
             tray::create(app.handle())?;
+            #[cfg(target_os = "macos")]
+            ui::install_app_menu(app.handle())?;
             spawn_detector_loop(app.handle().clone());
             Ok(())
         })

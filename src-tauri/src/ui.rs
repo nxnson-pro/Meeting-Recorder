@@ -40,8 +40,59 @@ pub fn close_consent(app: &AppHandle) {
 
 const MAIN_LABEL: &str = "main";
 
+/// While the history window is open the app behaves like a normal app (name and menu at the
+/// top left, Dock icon, Cmd+Tab); once it is closed it goes back to living in the menu bar.
+#[cfg(target_os = "macos")]
+fn set_dock_visible(app: &AppHandle, visible: bool) {
+    let policy = if visible { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+    if let Err(e) = app.set_activation_policy(policy) {
+        eprintln!("cannot change activation policy: {e}");
+    }
+}
+
+/// App menu shown while the history window is focused: About/Hide/Quit, and an Edit menu so
+/// copy, paste and undo work in the text fields (macOS routes those shortcuts via the menu).
+#[cfg(target_os = "macos")]
+pub fn install_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{AboutMetadata, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+    let close = MenuItem::with_id(app, "app_close_window", "Đóng cửa sổ", true, Some("CmdOrCtrl+W"))?;
+    let quit = MenuItem::with_id(app, "app_quit", "Thoát Meeting Recorder", true, Some("CmdOrCtrl+Q"))?;
+    let app_menu = SubmenuBuilder::new(app, "Meeting Recorder")
+        .item(&PredefinedMenuItem::about(app, Some("Giới thiệu Meeting Recorder"), Some(AboutMetadata::default()))?)
+        .separator()
+        .item(&close)
+        .item(&PredefinedMenuItem::hide(app, Some("Ẩn Meeting Recorder"))?)
+        .item(&PredefinedMenuItem::hide_others(app, Some("Ẩn ứng dụng khác"))?)
+        .separator()
+        .item(&quit)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "Sửa")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let window = SubmenuBuilder::new(app, "Cửa sổ").minimize().build()?;
+    app.set_menu(MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()?)?;
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        "app_close_window" => {
+            if let Some(w) = app.get_webview_window(MAIN_LABEL) {
+                let _ = w.close();
+            }
+        }
+        "app_quit" => crate::tray::quit(app),
+        _ => {}
+    });
+    Ok(())
+}
+
 /// History/settings window; reused if already open.
 pub fn show_main(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    set_dock_visible(app, true);
     if let Some(w) = app.get_webview_window(MAIN_LABEL) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -56,6 +107,15 @@ pub fn show_main(app: &AppHandle) {
         .center()
         .focused(true)
         .build();
+    #[cfg(target_os = "macos")]
+    if let Ok(w) = &built {
+        let handle = app.clone();
+        w.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                set_dock_visible(&handle, false);
+            }
+        });
+    }
     match built {
         Ok(w) => {
             let _ = w.set_focus();
