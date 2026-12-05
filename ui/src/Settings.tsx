@@ -183,6 +183,9 @@ type LlmModels = {
   otherInstalled: string[];
   selected: string;
   ollamaRunning: boolean;
+  ollamaInstalled: boolean;
+  ollamaInstall: { phase: "downloading" | "verifying" | "installing" | "starting"; done: number; total: number } | null;
+  ollamaInstallError: string | null;
   pulling: [string, number, number] | null;
   pullError: string | null;
 };
@@ -264,12 +267,7 @@ function LlmSettings({ onError }: { onError: (e: string) => void }) {
   return (
     <section>
       <h2>AI viết biên bản và sửa chính tả (chạy trên máy qua Ollama)</h2>
-      {!models.ollamaRunning && (
-        <p>
-          ⚠️ Chưa kết nối được Ollama. Cài Ollama từ <span className="code">ollama.com</span> rồi mở lại trang này; app tự
-          khởi động Ollama khi cần.
-        </p>
-      )}
+      {!models.ollamaRunning && <OllamaSetup models={models} onChanged={load} onError={onError} />}
       {models.ollamaRunning && !selectedInstalled && (
         <p className="error-text">Model đang chọn ({models.selected}) chưa được tải — bấm “Tải” bên dưới.</p>
       )}
@@ -539,5 +537,88 @@ function SupportAuthor({ onError }: { onError: (e: string) => void }) {
         </div>
       </div>
     </section>
+  );
+}
+
+const MB = 1024 * 1024;
+const INSTALL_STEP: Record<string, string> = {
+  verifying: "Đang kiểm tra chữ ký của Ollama…",
+  installing: "Đang cài Ollama…",
+  starting: "Đang khởi động Ollama…",
+};
+
+/** Shown while Ollama is not reachable: one-click install, or start it if it is installed. */
+function OllamaSetup({
+  models,
+  onChanged,
+  onError,
+}: {
+  models: LlmModels;
+  onChanged: () => void;
+  onError: (e: string) => void;
+}) {
+  const [starting, setStarting] = useState(false);
+  const inst = models.ollamaInstall;
+  if (inst) {
+    const pct = inst.total > 0 ? Math.floor((inst.done * 100) / inst.total) : null;
+    return (
+      <div className="ollama-setup">
+        <p>
+          {inst.phase === "downloading"
+            ? `Đang tải Ollama… ${pct != null ? `${pct}%` : ""} (${Math.round(inst.done / MB)}${
+                inst.total > 0 ? ` / ${Math.round(inst.total / MB)}` : ""
+              } MB)`
+            : INSTALL_STEP[inst.phase]}
+        </p>
+        {inst.phase === "downloading" && pct != null && (
+          <div className="progress">
+            <div style={{ width: `${pct}%` }} />
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (models.ollamaInstalled) {
+    return (
+      <div className="ollama-setup">
+        <p>⚠️ Ollama đã cài nhưng chưa chạy.</p>
+        <button
+          className="primary"
+          disabled={starting}
+          onClick={() => {
+            setStarting(true);
+            invoke<boolean>("start_ollama")
+              .then((ok) => {
+                if (!ok) onError("Chưa khởi động được Ollama. Hãy mở Ollama từ Applications (hoặc menu Start).");
+                onChanged();
+              })
+              .catch((e) => onError(String(e)))
+              .finally(() => setStarting(false));
+          }}
+        >
+          {starting ? "Đang khởi động…" : "Bật Ollama"}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="ollama-setup">
+      <p>
+        Để viết biên bản, máy cần <strong>Ollama</strong> (phần mềm chạy AI miễn phí, ngay trên máy). App sẽ tải bản chính
+        thức từ ollama.com, kiểm tra chữ ký số của Ollama rồi mới cài.
+      </p>
+      {models.ollamaInstallError && <p className="error-text">Lần cài trước bị lỗi: {models.ollamaInstallError}</p>}
+      <button
+        className="primary"
+        onClick={() =>
+          invoke("install_ollama")
+            .then(onChanged)
+            .catch((e) => onError(String(e)))
+        }
+      >
+        Cài Ollama
+      </button>
+      <span className="muted"> Khoảng 230 MB trên Mac, 2 GB trên Windows.</span>
+    </div>
   );
 }

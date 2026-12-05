@@ -80,24 +80,7 @@ fn fetch(dir: &Path, spec: &ModelSpec, state: &Mutex<State>) -> Result<(), Strin
     if let Ok(mut s) = state.lock() {
         s.current = Some((tmp.clone(), spec.size_bytes));
     }
-    let status = crate::jobs::background_command(curl())
-        .args([
-            "--fail",
-            "--silent",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "5",
-        ])
-        .args(["--connect-timeout", "20", "--output"])
-        .arg(&tmp)
-        .arg(spec.url)
-        .status()
-        .map_err(|e| format!("không chạy được curl: {e}"))?;
-    if !status.success() {
+    if curl_download(spec.url, &tmp).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("tải {} thất bại (mạng?)", spec.file_name));
     }
@@ -111,6 +94,64 @@ fn fetch(dir: &Path, spec: &ModelSpec, state: &Mutex<State>) -> Result<(), Strin
     }
     std::fs::rename(&tmp, dir.join(spec.file_name)).map_err(|e| e.to_string())
 }
+
+/// Downloads `url` to `out` with the system curl: HTTPS only (redirects too), fails on
+/// HTTP errors.
+pub(crate) fn curl_download(url: &str, out: &Path) -> Result<(), String> {
+    let status = crate::jobs::background_command(curl())
+        .args(CURL_SAFE)
+        .args(["--connect-timeout", "20", "--output"])
+        .arg(out)
+        .arg(url)
+        .status()
+        .map_err(|e| format!("không chạy được curl: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("curl thoát với mã {status}"))
+    }
+}
+
+/// Size of the file at `url` after redirects (HEAD request), if the server says.
+pub(crate) fn remote_size(url: &str) -> Option<u64> {
+    let out = crate::jobs::background_command(curl())
+        .args(CURL_SAFE)
+        .args(["--head", "--connect-timeout", "20", url])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // the last response's Content-Length (earlier ones are the redirects)
+    last_content_length(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The Content-Length of the final response in curl's header dump (earlier ones are the
+/// redirects), if positive.
+fn last_content_length(headers: &str) -> Option<u64> {
+    headers
+        .lines()
+        .rev()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<u64>().ok())?
+        })
+        .filter(|n| *n > 0)
+}
+
+const CURL_SAFE: [&str; 9] = [
+    "--fail",
+    "--silent",
+    "--location",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--max-redirs",
+    "5",
+];
 
 fn curl() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -191,5 +232,21 @@ impl LlmPuller {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_the_final_content_length() {
+        let h =
+            "HTTP/2 302\r\ncontent-length: 0\r\n\r\nHTTP/2 200\r\nContent-Length: 234230189\r\n";
+        assert_eq!(last_content_length(h), Some(234230189));
+        assert_eq!(
+            last_content_length("HTTP/2 302\r\ncontent-length: 0\r\n"),
+            None
+        );
     }
 }

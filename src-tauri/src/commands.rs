@@ -363,6 +363,11 @@ pub struct LlmModels {
     other_installed: Vec<String>,
     selected: String,
     ollama_running: bool,
+    /// Ollama's program is on this computer (it may just not be running).
+    ollama_installed: bool,
+    /// Progress of the one-click Ollama install, and why the last one failed.
+    ollama_install: Option<crate::ollama_setup::InstallStatus>,
+    ollama_install_error: Option<String>,
     /// (model, bytes done, total) while a pull runs.
     pulling: Option<(String, u64, u64)>,
     pull_error: Option<String>,
@@ -381,6 +386,7 @@ pub struct CatalogRow {
 pub async fn llm_models(
     settings: State<'_, SettingsStore>,
     puller: State<'_, LlmPuller>,
+    installer: State<'_, crate::ollama_setup::OllamaInstaller>,
 ) -> Result<LlmModels, String> {
     let client =
         OllamaClient::new(mr_ai::ollama::DEFAULT_MODEL, DEFAULT_PORT).map_err(|e| e.to_string())?;
@@ -412,6 +418,9 @@ pub async fn llm_models(
             .collect(),
         selected: settings.get().llm_model,
         ollama_running,
+        ollama_installed: crate::jobs::ollama_binary().is_some(),
+        ollama_install: installer.status(),
+        ollama_install_error: installer.last_error(),
         pulling: puller.progress(),
         pull_error: puller.last_error(),
     })

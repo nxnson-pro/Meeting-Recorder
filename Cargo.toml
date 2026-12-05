@@ -4,7 +4,7 @@ members = ["crates/mr-core", "crates/mr-audio", "crates/mr-platform", "crates/mr
 
 [workspace.package]
 edition = "2021"
-version = "0.2.0"
+version = "0.2.1"
 license = "MIT"
 
 [workspace.dependencies]

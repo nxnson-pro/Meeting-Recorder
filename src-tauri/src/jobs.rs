@@ -351,18 +351,7 @@ pub fn start_ollama_server(client: &OllamaClient) -> bool {
     if client.server_up() {
         return true;
     }
-    let mut candidates: Vec<PathBuf> = [
-        "/opt/homebrew/bin/ollama",
-        "/usr/local/bin/ollama",
-        "/Applications/Ollama.app/Contents/Resources/ollama",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .collect();
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        candidates.insert(0, PathBuf::from(local).join(r"Programs\Ollama\ollama.exe"));
-    }
-    if let Some(bin) = candidates.iter().find(|p| p.exists()) {
+    if let Some(bin) = ollama_binary() {
         let _ = background_command(bin)
             .arg("serve")
             .env("OLLAMA_HOST", "127.0.0.1:11434")
@@ -378,6 +367,28 @@ pub fn start_ollama_server(client: &OllamaClient) -> bool {
         }
     }
     false
+}
+
+/// The installed `ollama` program, if any (Homebrew, the official app, or the Windows
+/// installer's per-user folder).
+pub fn ollama_binary() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = [
+        "/opt/homebrew/bin/ollama",
+        "/usr/local/bin/ollama",
+        "/Applications/Ollama.app/Contents/Resources/ollama",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        // where MeeRe installs Ollama when /Applications is not writable
+        candidates
+            .push(PathBuf::from(home).join("Applications/Ollama.app/Contents/Resources/ollama"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.insert(0, PathBuf::from(local).join(r"Programs\Ollama\ollama.exe"));
+    }
+    candidates.into_iter().find(|p| p.exists())
 }
 
 /// A command that never opens a console window (Windows) for a background tool.

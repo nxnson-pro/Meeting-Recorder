@@ -7,6 +7,7 @@ mod docx;
 mod jobs;
 mod meeting_info;
 mod models;
+mod ollama_setup;
 mod recording;
 mod retention;
 mod settings;
@@ -90,6 +91,8 @@ pub fn run() {
             commands::read_meeting_text,
             commands::open_meeting_folder,
             commands::open_support_page,
+            ollama_setup::install_ollama,
+            ollama_setup::start_ollama,
             commands::rerun_meeting,
             commands::retry_meeting,
             commands::ai_status,
@@ -128,6 +131,7 @@ pub fn run() {
             app.manage(Shared::new(root.clone()));
             app.manage(models::Downloader::default());
             app.manage(models::LlmPuller::default());
+            app.manage(ollama_setup::OllamaInstaller::default());
             retention::spawn(root.clone(), data.join("retention-last-run.txt"));
             app.manage(jobs::JobQueue::start(
                 app.handle().clone(),

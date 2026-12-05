@@ -1,5 +1,7 @@
 # Cài MeeRe trên Mac
 
+> Dùng Windows? Xem [INSTALL-WINDOWS.md](INSTALL-WINDOWS.md).
+
 App ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet và cuộc gọi Zalo, tạo transcript và biên bản họp bằng AI **chạy hoàn toàn trên máy** (không gửi dữ liệu đi đâu).
 
 ## 1. Yêu cầu
@@ -13,7 +15,7 @@ App ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet và cuộc gọi Zal
 
 ## 2. Cài app
 
-1. Tải file `MeeRe_0.2.0_arm64.dmg` (mục **Releases** của repo, hoặc file được gửi cho bạn).
+1. Tải file `MeeRe_0.2.1_arm64.dmg` (mục **Releases** của repo, hoặc file được gửi cho bạn).
 2. Mở file `.dmg`, kéo **MeeRe** vào thư mục **Applications**.
 3. App chưa được Apple công chứng (notarize) nên macOS sẽ chặn lần mở đầu. Mở **Terminal** (Cmd + Space, gõ `Terminal`) và chạy:
 
@@ -28,8 +30,10 @@ App ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet và cuộc gọi Zal
 
 ## 3. Cài AI tóm tắt (Ollama) — làm một lần
 
-1. Tải và cài Ollama: <https://ollama.com/download>
-2. Mở app → **Lịch sử cuộc họp…** → tab **AI & cài đặt** → mục *AI viết biên bản* → bấm **Tải** ở model `qwen2.5:7b-instruct` (~4,7 GB). Không cần gõ lệnh.
+1. Mở app → **Lịch sử cuộc họp…** → tab **AI & cài đặt** → mục *AI viết biên bản* → bấm **Cài Ollama** (~230 MB).
+   App tải bản chính thức từ ollama.com, kiểm tra chữ ký số của Ollama rồi tự cài vào Applications và bật lên.
+   (Hoặc tự cài từ <https://ollama.com/download>.)
+2. Bấm **Tải** ở model `qwen2.5:7b-instruct` (~4,7 GB). Không cần gõ lệnh.
 
 App tự bật Ollama khi cần, bạn không phải mở nó mỗi lần. Model không dùng nữa thì bấm **Xoá** ngay trong danh sách để giải phóng ổ đĩa.
 

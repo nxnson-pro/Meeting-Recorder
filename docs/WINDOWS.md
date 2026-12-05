@@ -1,6 +1,8 @@
-# Windows (chưa kiểm thử)
+# Windows (chưa kiểm thử trên máy thật)
 
-Code đã có phần Windows nhưng **chưa được build hay chạy thử trên máy Windows**.
+Bản cài (`MeeRe_x.y.z_x64-setup.exe`, NSIS) được build tự động trên GitHub Actions
+(`.github/workflows/windows.yml`): đẩy tag `v*` thì file cài được gắn vào Release của tag đó; hoặc chạy tay ở tab
+Actions. **Chưa được chạy thử trên máy Windows thật.** Hướng dẫn cho người dùng: [INSTALL-WINDOWS.md](INSTALL-WINDOWS.md).
 
 ## Đã có
 - Ghi âm micro: cpal (WASAPI) – dùng chung code với macOS.
