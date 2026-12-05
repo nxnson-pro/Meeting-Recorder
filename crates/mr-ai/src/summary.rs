@@ -5,7 +5,9 @@ use std::path::Path;
 
 use mr_core::mapreduce::{estimate_tokens, parse_map_result, plan_summary, reduce, MapResult, SummaryPlan, DEFAULT_PART_BUDGET_TOKENS};
 use mr_core::note::{render_note, MeetingNote};
-use mr_core::prompt::{map_messages, map_result_schema, reduce_messages, single_messages, ChatMessage};
+use mr_core::prompt::{map_messages_with, map_result_schema_with, reduce_messages_with, single_messages_with, ChatMessage};
+use mr_core::template::SummaryOptions;
+use mr_core::transcript::relabel_plain_text;
 use mr_core::CoreError;
 use serde_json::Value;
 
@@ -20,14 +22,20 @@ pub type Progress<'a> = &'a mut dyn FnMut(u32, u32);
 
 /// Summarises a plain-text transcript (`[HH:MM:SS] Người nói: …` lines).
 pub fn summarize(transcript: &str, model: &mut dyn ChatModel, progress: Progress<'_>) -> Result<MapResult> {
+    summarize_with(transcript, &SummaryOptions::default(), model, progress)
+}
+
+/// [`summarize`] for a note template and speaker names (the transcript should already
+/// use those names).
+pub fn summarize_with(transcript: &str, opts: &SummaryOptions, model: &mut dyn ChatModel, progress: Progress<'_>) -> Result<MapResult> {
     if transcript.trim().is_empty() {
         return Ok(MapResult { tom_tat: EMPTY_TRANSCRIPT_SUMMARY.into(), ..Default::default() });
     }
-    let schema = map_result_schema();
+    let schema = map_result_schema_with(opts);
     match plan_summary(transcript, DEFAULT_PART_BUDGET_TOKENS) {
         SummaryPlan::Single(text) => {
             progress(0, 1);
-            let r = call(model, &single_messages(&text), &schema, true)?;
+            let r = call(model, &single_messages_with(&text, opts), &schema, true)?;
             progress(1, 1);
             Ok(r)
         }
@@ -36,7 +44,7 @@ pub fn summarize(transcript: &str, model: &mut dyn ChatModel, progress: Progress
             progress(0, total);
             let mut partials = Vec::with_capacity(parts.len());
             for (i, part) in parts.iter().enumerate() {
-                partials.push(call(model, &map_messages(part, i + 1, parts.len()), &schema, false)?);
+                partials.push(call(model, &map_messages_with(part, i + 1, parts.len(), opts), &schema, false)?);
                 progress(i as u32 + 1, total);
             }
             let merged = reduce(&partials);
@@ -47,7 +55,7 @@ pub fn summarize(transcript: &str, model: &mut dyn ChatModel, progress: Progress
             } else {
                 vec![merged.clone()]
             };
-            let result = reduce_messages(&input)
+            let result = reduce_messages_with(&input, opts)
                 .map_err(AiError::from)
                 .and_then(|msgs| call(model, &msgs, &schema, true))
                 .unwrap_or(merged);
@@ -74,11 +82,15 @@ fn call(model: &mut dyn ChatModel, messages: &[ChatMessage], schema: &Value, las
 /// Reads `transcript.txt` in `dir`, summarises it and writes `note.md` atomically.
 /// `note` supplies title/time/duration; its `summary` is replaced.
 pub fn summarize_meeting(dir: &Path, mut note: MeetingNote, model: &mut dyn ChatModel, progress: Progress<'_>) -> Result<MeetingNote> {
-    let transcript = fs::read_to_string(dir.join("transcript.txt"))?;
-    note.summary = summarize(&transcript, model, progress)?;
+    let transcript = relabel_plain_text(&fs::read_to_string(dir.join("transcript.txt"))?, &note.options.speakers);
+    note.summary = summarize_with(&transcript, &note.options, model, progress)?;
+    if note.options.meeting_type.extra_heading().is_none() {
+        note.summary.muc_rieng.clear();
+    }
     let tmp = dir.join("note.md.tmp");
     fs::write(&tmp, render_note(&note))?;
     fs::rename(&tmp, dir.join("note.md"))?;
+
     Ok(note)
 }
 
@@ -187,6 +199,7 @@ mod tests {
             started_at: DateTime::parse_from_rfc3339("2026-12-04T09:00:00+07:00").unwrap(),
             duration_ms: 1_800_000,
             summary: MapResult::default(),
+            options: Default::default(),
         };
         let mut m = Scripted::new(&[OK]);
         summarize_meeting(dir.path(), note, &mut m, &mut |_, _| {}).unwrap();
@@ -194,5 +207,33 @@ mod tests {
         assert!(md.starts_with("# Họp sprint"), "{md}");
         assert!(md.contains("Viết release note"), "{md}");
         assert!(!dir.path().join("note.md.tmp").exists());
+    }
+
+    #[test]
+    fn template_and_names_reach_the_prompt_and_note() {
+        use mr_core::template::MeetingType;
+        use mr_core::transcript::SpeakerNames;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("transcript.txt"), "[00:00:01] Tôi: hôm nay làm API, đang bị chặn bởi VPN\n").unwrap();
+        let options = SummaryOptions {
+            meeting_type: MeetingType::Standup,
+            speakers: SpeakerNames { me: "Sơn".into(), others: String::new() },
+        };
+        let note = MeetingNote {
+            title: "Standup".into(),
+            started_at: DateTime::parse_from_rfc3339("2026-12-04T09:00:00+07:00").unwrap(),
+            duration_ms: 600_000,
+            summary: MapResult::default(),
+            options,
+        };
+        let out = OK.replace("\"chu_de\"", "\"muc_rieng\":[\"VPN chặn truy cập\"],\"chu_de\"");
+        let mut m = Scripted::new(&[&out]);
+        summarize_meeting(dir.path(), note, &mut m, &mut |_, _| {}).unwrap();
+        let (msgs, _) = &m.calls[0];
+        assert!(msgs[0].content.contains("daily standup"));
+        assert!(msgs[1].content.contains("Sơn: hôm nay"));
+        let md = fs::read_to_string(dir.path().join("note.md")).unwrap();
+        assert!(md.contains("## Vướng mắc\n\n- VPN chặn truy cập"), "{md}");
+        assert!(md.contains("**Thành phần:** Sơn, Người khác"), "{md}");
     }
 }

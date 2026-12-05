@@ -88,6 +88,30 @@ public func isTeamsBundle(_ bundleID: String) -> Bool {
     teamsBundlePrefixes.contains { bundleID.hasPrefix($0) }
 }
 
+/// Zoom (`us.zoom.xos` and its helpers).
+public let zoomBundlePrefixes = ["us.zoom."]
+/// Zalo PC.
+public let zaloBundlePrefixes = ["com.vng.zalo"]
+/// Browsers used for Google Meet and other web calls. Teams' own Edge WebView helpers are
+/// excluded (they are Teams). Safari is not listed: its audio runs in the shared
+/// `com.apple.WebKit.GPU` process, which also plays this app's own webview audio.
+public let browserBundlePrefixes = [
+    "com.google.Chrome", "com.microsoft.edgemac",
+    "org.mozilla.firefox", "company.thebrowser.", "com.brave.Browser", "com.operasoftware.",
+    "com.vivaldi.", "com.coccoc.",
+]
+
+/// Which meeting app a Core Audio process belongs to, by tap mode (see Exports.swift).
+public func belongsTo(mode: Int32, _ bundleID: String) -> Bool {
+    switch mode {
+    case 0: return isTeamsBundle(bundleID)
+    case 2: return zoomBundlePrefixes.contains { bundleID.hasPrefix($0) }
+    case 3: return zaloBundlePrefixes.contains { bundleID.hasPrefix($0) }
+    case 4: return !isTeamsBundle(bundleID) && browserBundlePrefixes.contains { bundleID.hasPrefix($0) }
+    default: return false
+    }
+}
+
 /// UIDs of the devices a process is currently using in the given scope
 /// (`kAudioObjectPropertyScopeOutput` for playback, `...Input` for the mic).
 public func deviceUIDs(ofProcess object: AudioObjectID, scope: AudioObjectPropertyScope) -> [String] {

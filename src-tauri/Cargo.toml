@@ -24,6 +24,10 @@ mr-core = { path = "../crates/mr-core" }
 mr-audio = { path = "../crates/mr-audio" }
 mr-platform = { path = "../crates/mr-platform" }
 mr-ai = { path = "../crates/mr-ai" }
+tauri-plugin-dialog = "2"
+docx-rs = { version = "0.4.22", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
+zip = { version = "8", default-features = false, features = ["deflate"] }

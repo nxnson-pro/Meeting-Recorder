@@ -9,6 +9,7 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::clock::Millis;
 use crate::mapreduce::MapResult;
+use crate::template::SummaryOptions;
 use crate::transcript::Speaker;
 
 /// Everything needed to render a note.
@@ -19,6 +20,8 @@ pub struct MeetingNote {
     pub started_at: DateTime<FixedOffset>,
     pub duration_ms: Millis,
     pub summary: MapResult,
+    /// Template and speaker names.
+    pub options: SummaryOptions,
 }
 
 /// Placeholder for an empty section.
@@ -85,9 +88,12 @@ pub fn render_note(note: &MeetingNote) -> String {
 - **Thành phần:** {}, {}\n",
         note.started_at.format("%d/%m/%Y %H:%M"),
         format_duration(note.duration_ms),
-        Speaker::Me.label(),
-        Speaker::Others.label(),
+        escape_md_inline(note.options.speakers.label(Speaker::Me)),
+        escape_md_inline(note.options.speakers.label(Speaker::Others)),
     );
+    if note.options.meeting_type != Default::default() {
+        out.push_str(&format!("- **Loại cuộc họp:** {}\n", note.options.meeting_type.label()));
+    }
 
     let summary: Vec<String> = s
         .tom_tat
@@ -105,6 +111,9 @@ pub fn render_note(note: &MeetingNote) -> String {
             summary.join("\n")
         },
     );
+    if let Some(heading) = note.options.meeting_type.extra_heading() {
+        section(&mut out, heading, bullets(&s.muc_rieng));
+    }
     section(&mut out, "Chủ đề chính", bullets(&s.chu_de));
     section(&mut out, "Quyết định", bullets(&s.quyet_dinh));
     section(&mut out, "Việc cần làm", action_table(s));
@@ -159,6 +168,105 @@ fn action_table(s: &MapResult) -> String {
     t
 }
 
+/// `## heading` sections of a note (as written by [`render_note`] or edited by the user):
+/// (heading, body without surrounding blank lines). Text before the first section is skipped.
+pub fn note_sections(md: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in md.lines() {
+        if let Some(h) = line.strip_prefix("## ") {
+            out.push((h.trim().to_owned(), String::new()));
+        } else if let Some((_, body)) = out.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    for (_, body) in &mut out {
+        *body = body.trim().to_owned();
+    }
+    out
+}
+
+/// Body of the first section named `heading` (empty if missing or a placeholder).
+pub fn section_body(md: &str, heading: &str) -> String {
+    note_sections(md)
+        .into_iter()
+        .find(|(h, _)| h == heading)
+        .map(|(_, b)| if b == EMPTY_SECTION { String::new() } else { b })
+        .unwrap_or_default()
+}
+
+/// `- item` lines of a section body (Markdown kept as is).
+pub fn bullet_items(body: &str) -> Vec<String> {
+    body.lines()
+        .filter_map(|l| l.trim().strip_prefix("- ").or_else(|| l.trim().strip_prefix("* ")))
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Rows of the action table: (task, owner, deadline) as Markdown, `None` for [`MISSING_CELL`].
+/// Bullet lines (if the user rewrote the table as a list) count as tasks without owner.
+pub fn action_rows(body: &str) -> Vec<(String, Option<String>, Option<String>)> {
+    let mut rows = Vec::new();
+    for line in body.lines().map(str::trim) {
+        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            let item = item.trim_start_matches("[ ] ").trim_start_matches("[x] ").trim();
+            if !item.is_empty() {
+                rows.push((item.to_owned(), None, None));
+            }
+            continue;
+        }
+        if !line.starts_with('|') {
+            continue;
+        }
+        let cells = split_row(line);
+        // header and separator rows
+        if cells.first().is_some_and(|c| c == "Việc" || c.chars().all(|ch| ch == '-' || ch == ':')) {
+            continue;
+        }
+        let get = |i: usize| cells.get(i).map(|c| c.trim().to_owned()).filter(|c| !c.is_empty() && c != MISSING_CELL);
+        if let Some(task) = get(0) {
+            rows.push((task, get(1), get(2)));
+        }
+    }
+    rows
+}
+
+/// Splits a Markdown table row on `|` not escaped by a backslash.
+fn split_row(line: &str) -> Vec<String> {
+    let inner = line.trim().trim_start_matches('|');
+    let inner = inner.strip_suffix('|').filter(|s| !s.ends_with('\\')).unwrap_or(inner);
+    let mut cells = vec![String::new()];
+    let mut escaped = false;
+    for c in inner.chars() {
+        if c == '|' && !escaped {
+            cells.push(String::new());
+        } else if let Some(cur) = cells.last_mut() {
+            cur.push(c);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    cells.into_iter().map(|c| c.trim().to_owned()).collect()
+}
+
+/// The note's action items as a Markdown checklist (`- [ ] task — @owner (hạn: x)`).
+pub fn action_checklist(md: &str) -> String {
+    action_rows(&section_body(md, "Việc cần làm"))
+        .into_iter()
+        .map(|(task, owner, due)| {
+            let mut line = format!("- [ ] {task}");
+            if let Some(o) = owner {
+                line.push_str(&format!(" — @{o}"));
+            }
+            if let Some(d) = due {
+                line.push_str(&format!(" (hạn: {d})"));
+            }
+            line.push('\n');
+            line
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +296,7 @@ mod tests {
             started_at: at(),
             duration_ms: 30_000,
             summary: MapResult::default(),
+            options: Default::default(),
         });
         assert!(out.starts_with("# Cuộc họp\n"));
         assert_eq!(out.matches(EMPTY_SECTION).count(), 5);
@@ -208,6 +317,7 @@ mod tests {
                 }],
                 ..Default::default()
             },
+            options: Default::default(),
         });
         assert!(out.starts_with("# A B\n"));
         assert!(out.contains("| Sửa a\\|b ngay | An \\| Bình | — |"));
@@ -259,7 +369,9 @@ mod tests {
                 }],
                 cau_hoi_mo: vec![evil.into()],
                 chu_de: vec![evil.into()],
+                muc_rieng: vec![],
             },
+            options: Default::default(),
         });
         let headings: Vec<&str> = out.lines().filter(|l| l.starts_with('#')).collect();
         assert_eq!(
@@ -296,6 +408,7 @@ mod tests {
             started_at: at(),
             duration_ms: 0,
             summary: MapResult::default(),
+            options: Default::default(),
         });
         assert!(out.contains(&format!(
             "{}, {}",
@@ -319,8 +432,34 @@ mod tests {
                 ],
                 cau_hoi_mo: vec![],
                 chu_de: vec!["Sprint scope".into(), "CI/CD pipeline".into()],
+                muc_rieng: vec![],
             },
+            options: Default::default(),
         };
         insta::assert_snapshot!(render_note(&note));
+    }
+
+    #[test]
+    fn checklist_from_rendered_and_edited_notes() {
+        let note = MeetingNote {
+            title: "T".into(),
+            started_at: at(),
+            duration_ms: 0,
+            summary: MapResult {
+                viec_can_lam: vec![
+                    ActionItem { viec: "Sửa a|b".into(), nguoi_phu_trach: Some("An".into()), han: None },
+                    ActionItem { viec: "Viết test".into(), nguoi_phu_trach: None, han: Some("thứ Hai".into()) },
+                ],
+                ..MapResult::default()
+            },
+            options: Default::default(),
+        };
+        let md = render_note(&note);
+        assert_eq!(action_checklist(&md), "- [ ] Sửa a\\|b — @An\n- [ ] Viết test (hạn: thứ Hai)\n");
+        let edited = "# T\n\n## Việc cần làm\n\n- Gọi khách\n\n## Câu hỏi còn mở\n\n- Ai?\n";
+        assert_eq!(action_checklist(edited), "- [ ] Gọi khách\n");
+        assert_eq!(bullet_items(&section_body(edited, "Câu hỏi còn mở")), vec!["Ai?"]);
+        assert_eq!(action_checklist("# Trống\n"), "");
+        assert_eq!(section_body(&render_note(&MeetingNote { summary: MapResult::default(), ..note }), "Quyết định"), "");
     }
 }

@@ -8,7 +8,8 @@ use std::path::Path;
 
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
 use mr_ai::ollama::{LlmChoice, OllamaClient, DEFAULT_PORT, LLM_CATALOG};
-use mr_core::transcript::Segment;
+use mr_core::template::MeetingType;
+use mr_core::transcript::{relabel_plain_text, Segment, SpeakerNames};
 use mr_core::job::{JobStatus, MeetingMeta, Stage};
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use serde::Serialize;
@@ -42,6 +43,9 @@ pub struct MeetingRow {
     /// mic.wav or system.wav still exists (retention may have moved them to the Trash).
     has_audio: bool,
     can_rerun: bool,
+    meeting_type: MeetingType,
+    speaker_names: SpeakerNames,
+    source_app: Option<String>,
 }
 
 fn has_audio(root: &Path, id: &MeetingId) -> bool {
@@ -74,10 +78,13 @@ fn row(root: &Path, meta: &MeetingMeta, id: &MeetingId, busy: bool) -> MeetingRo
         has_raw: root.join(id.as_str()).join(mr_ai::correct::RAW_TXT).exists(),
         has_audio: has_audio(root, id),
         can_rerun: !busy && !matches!(meta.status, JobStatus::Recording),
+        meeting_type: meta.meeting_type,
+        speaker_names: meta.speaker_names.clone(),
+        source_app: meta.source_app.clone(),
     }
 }
 
-fn parse_id(id: &str) -> Result<MeetingId, String> {
+pub(crate) fn parse_id(id: &str) -> Result<MeetingId, String> {
     MeetingId::parse(id).map_err(|_| "mã cuộc họp không hợp lệ".to_owned())
 }
 
@@ -112,11 +119,16 @@ pub async fn read_meeting_text(shared: State<'_, Shared>, id: String, kind: Stri
         "raw" => root.join(id.as_str()).join(mr_ai::correct::RAW_TXT),
         _ => return Err("loại file không hợp lệ".into()),
     };
-    match std::fs::metadata(&path) {
-        Err(_) => Ok(String::new()),
-        Ok(m) if m.len() > MAX_TEXT_BYTES => Err("file quá lớn để hiển thị".into()),
-        Ok(_) => std::fs::read_to_string(&path).map_err(|e| e.to_string()),
+    let text = match std::fs::metadata(&path) {
+        Err(_) => return Ok(String::new()),
+        Ok(m) if m.len() > MAX_TEXT_BYTES => return Err("file quá lớn để hiển thị".into()),
+        Ok(_) => std::fs::read_to_string(&path).map_err(|e| e.to_string())?,
+    };
+    if kind == "note" {
+        return Ok(text);
     }
+    let names = read_meta(&root, &id).map(|m| m.speaker_names).unwrap_or_default();
+    Ok(relabel_plain_text(&text, &names))
 }
 
 /// Opens the meeting folder (or the meetings root when `id` is None) in Finder.
@@ -326,6 +338,33 @@ pub async fn pull_llm_model(
     })
 }
 
+/// Removes an installed Ollama model (only when the user clicks and confirms).
+#[tauri::command]
+pub async fn delete_llm_model(
+    puller: State<'_, LlmPuller>,
+    jobs: State<'_, JobQueue>,
+    settings: State<'_, SettingsStore>,
+    name: String,
+) -> Result<(), String> {
+    let client = OllamaClient::new(&name, DEFAULT_PORT).map_err(|_| "tên model không hợp lệ".to_owned())?;
+    if puller.progress().is_some() {
+        return Err("đang tải model, đợi tải xong rồi xoá".into());
+    }
+    if jobs.busy().is_some() && settings.get().llm_model == name {
+        return Err("model đang được dùng để tạo ghi chú, đợi xong rồi xoá".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        // only a model the server lists as installed (and local) can be removed
+        let installed = client.installed_models().map_err(|_| "Ollama chưa chạy".to_owned())?;
+        if !installed.iter().any(|m| m == &name) {
+            return Err("model chưa được cài".to_owned());
+        }
+        client.delete().map_err(|e| format!("không xoá được model: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Largest note or transcript the editor saves (same as what the UI shows).
 const MAX_EDIT_BYTES: usize = MAX_TEXT_BYTES as usize;
 /// Longest single transcript line after editing.
@@ -361,8 +400,9 @@ pub async fn save_note(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id:
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptLine {
-    speaker: &'static str,
+    speaker: String,
     start_ms: u64,
+    end_ms: u64,
     text: String,
 }
 
@@ -370,10 +410,17 @@ pub struct TranscriptLine {
 #[tauri::command]
 pub async fn get_transcript_lines(shared: State<'_, Shared>, id: String) -> Result<Vec<TranscriptLine>, String> {
     let id = parse_id(&id)?;
-    let segments = read_segments(&shared.meetings_root().join(id.as_str()))?;
+    let root = shared.meetings_root();
+    let segments = read_segments(&root.join(id.as_str()))?;
+    let names = read_meta(&root, &id).map(|m| m.speaker_names).unwrap_or_default();
     Ok(segments
         .into_iter()
-        .map(|s| TranscriptLine { speaker: s.speaker.label(), start_ms: s.start_ms, text: s.text })
+        .map(|s| TranscriptLine {
+            speaker: names.label(s.speaker).to_owned(),
+            start_ms: s.start_ms,
+            end_ms: s.end_ms,
+            text: s.text,
+        })
         .collect())
 }
 
@@ -394,7 +441,7 @@ pub async fn save_transcript_lines(
     mr_ai::pipeline::write_transcript_files(&dir, &segments).map_err(|e| e.to_string())
 }
 
-fn read_segments(dir: &Path) -> Result<Vec<Segment>, String> {
+pub(crate) fn read_segments(dir: &Path) -> Result<Vec<Segment>, String> {
     let path = dir.join("transcript.json");
     match std::fs::metadata(&path) {
         Err(_) => return Err("chưa có transcript".into()),
@@ -429,9 +476,18 @@ fn apply_line_edits(segments: Vec<Segment>, texts: Vec<String>) -> Result<Vec<Se
     Ok(out)
 }
 
-fn write_text_atomic(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension("edit.tmp");
-    let result = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path));
+pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    // unique name, created fresh: never follows a file or link planted at a fixed temp path
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::rename(&tmp, path));
     if result.is_err() {
         // e.g. note.md open in another program on Windows
         let _ = std::fs::remove_file(&tmp);

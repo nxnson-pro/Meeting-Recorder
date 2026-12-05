@@ -25,6 +25,82 @@ impl Speaker {
     }
 }
 
+/// Longest speaker name kept, in characters.
+pub const MAX_SPEAKER_NAME_CHARS: usize = 40;
+
+/// Names the user gave the two speakers; empty means the default label.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeakerNames {
+    pub me: String,
+    pub others: String,
+}
+
+impl SpeakerNames {
+    /// The name shown for `speaker` (the default label when none was given).
+    pub fn label(&self, speaker: Speaker) -> &str {
+        let name = match speaker {
+            Speaker::Me => self.me.trim(),
+            Speaker::Others => self.others.trim(),
+        };
+        if name.is_empty() {
+            speaker.label()
+        } else {
+            name
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.me.trim().is_empty() && self.others.trim().is_empty()
+    }
+}
+
+/// One line, no control characters, no `:`/`[`/`]` (they delimit transcript lines), no
+/// `"`/`<`/`>` (names go into the LLM prompt in quotes),
+/// at most [`MAX_SPEAKER_NAME_CHARS`] characters.
+pub fn clean_speaker_name(name: &str) -> String {
+    let flat: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !matches!(c, ':' | '[' | ']' | '"' | '<' | '>'))
+        .collect();
+    flat.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_SPEAKER_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Rewrites the speaker of each `[HH:MM:SS] Label: text` line from the default labels
+/// to `names`. Other lines are kept as they are.
+pub fn relabel_plain_text(text: &str, names: &SpeakerNames) -> String {
+    if names.is_default() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        out.push_str(&relabel_line(line, names));
+    }
+    out
+}
+
+fn relabel_line(line: &str, names: &SpeakerNames) -> String {
+    let Some(close) = line.find("] ") else { return line.to_owned() };
+    if !line.starts_with('[') {
+        return line.to_owned();
+    }
+    let (head, rest) = line.split_at(close + 2);
+    for speaker in [Speaker::Me, Speaker::Others] {
+        if let Some(body) = rest.strip_prefix(speaker.label()).and_then(|b| b.strip_prefix(':')) {
+            return format!("{head}{}:{body}", names.label(speaker));
+        }
+    }
+    line.to_owned()
+}
+
 /// A transcript segment on the meeting timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {

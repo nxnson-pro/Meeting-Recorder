@@ -6,11 +6,12 @@ use std::time::Instant;
 
 use chrono::Local;
 use mr_audio::{AudioSource, MicSource, Recorder};
+use mr_core::transcript::{clean_speaker_name, SpeakerNames};
 use mr_core::detection::RecordingOrigin;
 use mr_core::job::{JobStatus, MeetingMeta, CURRENT_SCHEMA_VERSION};
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use mr_core::storage_layout::{meeting_dir_name, unique_dir_name};
-use mr_platform::{system_audio_signature, teams_activity, SystemAudioSource, TapMode};
+use mr_platform::{app_activity, system_audio_signature, SystemAudioSource, TapMode};
 
 /// Track order in the recorder.
 const MIC_TRACK: usize = 0;
@@ -97,13 +98,26 @@ pub fn follow_devices(active: &mut ActiveRecording, mic_now: Option<String>, sys
 
 /// Creates `<root>/<YYYY-MM-DD_HHMMSS_slug>/`, writes meta.json (status Recording) and starts
 /// both tracks. On failure nothing keeps recording; an empty folder may remain.
-pub fn start(root: &Path, origin: RecordingOrigin) -> Result<ActiveRecording, String> {
+/// `meeting_app` = the app the detector saw in a call; its audio is tapped. Without one (or
+/// if it has no audio client any more) all system audio except this app is recorded.
+pub fn start(
+    root: &Path,
+    origin: RecordingOrigin,
+    meeting_app: Option<TapMode>,
+    my_name: &str,
+) -> Result<ActiveRecording, String> {
     fs::create_dir_all(root).map_err(|e| format!("không tạo được thư mục lưu: {e}"))?;
     let started_at = Local::now().fixed_offset();
-    let title = match origin {
-        RecordingOrigin::Auto => "Cuộc họp Teams",
-        RecordingOrigin::Manual => "Ghi âm",
+    let mode = match meeting_app {
+        Some(app) if matches!(app_activity(app), Ok(a) if a.running) => app,
+        _ => TapMode::SystemExceptSelf,
     };
+    let title = match (origin, mode) {
+        (RecordingOrigin::Auto, TapMode::SystemExceptSelf) => "Cuộc họp".to_owned(),
+        (RecordingOrigin::Auto, app) => format!("Cuộc họp {}", app.label()),
+        (RecordingOrigin::Manual, _) => "Ghi âm".to_owned(),
+    };
+    let title = title.as_str();
     let base = meeting_dir_name(&started_at, title);
     let name = unique_dir_name(&base, |n| root.join(n).exists()).ok_or("quá nhiều cuộc họp trùng tên")?;
     let id = MeetingId::parse(&name).map_err(|e| e.to_string())?;
@@ -123,14 +137,12 @@ pub fn start(root: &Path, origin: RecordingOrigin) -> Result<ActiveRecording, St
         attempts: 0,
         whisper_model: None,
         llm_model: None,
+        meeting_type: Default::default(),
+        speaker_names: SpeakerNames { me: clean_speaker_name(my_name), others: String::new() },
+        source_app: (mode != TapMode::SystemExceptSelf).then(|| mode.label().to_owned()),
     };
     write_meta(root, &id, &meta)?;
 
-    // Teams-only tap when Teams has an audio client; otherwise all system audio but our own.
-    let mode = match teams_activity() {
-        Ok(a) if a.running => TapMode::Teams,
-        _ => TapMode::SystemExceptSelf,
-    };
     let mic_device = DeviceWatch::new(MicSource::default_input_name());
     let system_device = DeviceWatch::new(system_audio_signature(mode));
     let tracks: Vec<(Box<dyn AudioSource>, PathBuf)> = vec![
@@ -174,7 +186,33 @@ pub fn stop(root: &Path, active: ActiveRecording) -> Result<PathBuf, String> {
 }
 
 /// Atomic write: temp file in the same folder, then rename over meta.json.
+/// Serialises every meta.json write (jobs, recorder, user edits), so they cannot interleave.
+static META_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Writes meta.json for the pipeline (status, models…). The fields the user edits (title,
+/// template, speaker names) are taken from the file on disk, so a job holding an older copy
+/// never reverts an edit made while it ran.
 pub fn write_meta(root: &Path, id: &MeetingId, meta: &MeetingMeta) -> Result<(), String> {
+    let _guard = META_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut meta = meta.clone();
+    if let Ok(disk) = read_meta(root, id) {
+        meta.title = disk.title;
+        meta.meeting_type = disk.meeting_type;
+        meta.speaker_names = disk.speaker_names;
+    }
+    write_meta_file(root, id, &meta)
+}
+
+/// Changes the user-editable fields (under the same lock as [`write_meta`]).
+pub fn update_meta_info(root: &Path, id: &MeetingId, change: impl FnOnce(&mut MeetingMeta) -> Result<(), String>) -> Result<MeetingMeta, String> {
+    let _guard = META_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut meta = read_meta(root, id)?;
+    change(&mut meta)?;
+    write_meta_file(root, id, &meta)?;
+    Ok(meta)
+}
+
+fn write_meta_file(root: &Path, id: &MeetingId, meta: &MeetingMeta) -> Result<(), String> {
     let path = meeting_file(root, id, FileKind::Meta);
     let tmp = path.with_extension("json.tmp");
     let json = meta.to_json().map_err(|e| e.to_string())?;

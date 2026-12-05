@@ -90,6 +90,7 @@ fn expected_valid() -> MapResult {
         viec_can_lam: vec![item("Viết test", Some("Đức"), None)],
         cau_hoi_mo: vec![],
         chu_de: strings(&["Sprint planning"]),
+        muc_rieng: vec![],
     }
 }
 
@@ -156,6 +157,7 @@ fn reduce_merges_and_dedups_case_insensitively() {
         ],
         cau_hoi_mo: strings(&["Ai review?"]),
         chu_de: strings(&["Sprint"]),
+        muc_rieng: vec![],
     };
     let b = MapResult {
         tom_tat: "  ".into(),
@@ -166,6 +168,7 @@ fn reduce_merges_and_dedups_case_insensitively() {
         ],
         cau_hoi_mo: strings(&["ai review"]),
         chu_de: strings(&["sprint", "CI"]),
+        muc_rieng: vec![],
     };
     let c = MapResult {
         tom_tat: "Phần 3.".into(),

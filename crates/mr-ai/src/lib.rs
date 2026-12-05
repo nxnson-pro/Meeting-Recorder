@@ -6,11 +6,13 @@
 //! - [`pipeline`]: two 16 kHz tracks → labelled, de-echoed transcript files.
 
 mod error;
+pub mod clip;
 pub mod correct;
 pub mod models;
 pub mod ollama;
 pub mod summary;
 pub mod pipeline;
+pub mod qa;
 mod wav;
 #[cfg(feature = "whisper")]
 pub mod whisper;

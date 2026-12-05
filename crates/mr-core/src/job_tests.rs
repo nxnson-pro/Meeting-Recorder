@@ -15,6 +15,9 @@ fn meta(status: JobStatus) -> MeetingMeta {
         attempts: 1,
         whisper_model: Some("large-v3-turbo".into()),
         llm_model: None,
+        meeting_type: Default::default(),
+        speaker_names: Default::default(),
+        source_app: None,
     }
 }
 
@@ -174,4 +177,15 @@ fn resume_stops_after_max_attempts() {
     );
     assert_eq!(next_stage_on_resume(&s, MAX_AUTO_RESUME_ATTEMPTS), None);
     assert_eq!(next_stage_on_resume(&JobStatus::Recording, u32::MAX), None);
+}
+
+#[test]
+fn old_meta_gets_default_template_and_names_are_validated() {
+    let mut m = meta(JobStatus::Done);
+    let json = m.to_json().unwrap().replace("\"meeting_type\": \"general\",", "");
+    assert_eq!(MeetingMeta::from_json(&json).unwrap().meeting_type, crate::template::MeetingType::General);
+    m.speaker_names.me = "Sơn".into();
+    assert!(m.validate(MODELS).is_ok());
+    m.speaker_names.others = "A: [b]".into();
+    assert!(m.validate(MODELS).is_err());
 }

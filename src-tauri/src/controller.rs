@@ -17,6 +17,11 @@ pub struct Controller {
     detector: Detector,
     recording: Option<ActiveRecording>,
     meetings_root: PathBuf,
+    /// Meeting app seen by the last detector tick (what an auto recording will tap).
+    meeting_app: Option<mr_platform::TapMode>,
+    /// App named in the consent prompt: an accepted auto recording taps exactly this app,
+    /// even if another app started a call while the prompt was open.
+    prompt_app: Option<mr_platform::TapMode>,
 }
 
 /// Shared app state (managed by Tauri).
@@ -32,6 +37,8 @@ impl Shared {
                 detector: Detector::new(DetectionConfig::default()),
                 recording: None,
                 meetings_root,
+                meeting_app: None,
+                prompt_app: None,
             }),
             clock: Instant::now(),
         }
@@ -55,6 +62,11 @@ impl Shared {
         self.lock().recording.as_ref().map(|r| r.mode)
     }
 
+    /// Called by the detector loop before each tick.
+    pub fn set_meeting_app(&self, app: Option<mr_platform::TapMode>) {
+        self.lock().meeting_app = app;
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Controller> {
         // A panic while holding the lock must not brick the app: keep using the state.
         self.controller.lock().unwrap_or_else(|p| p.into_inner())
@@ -64,7 +76,7 @@ impl Shared {
 /// Side effects that touch windows/notifications. They run after the lock is released:
 /// window creation hops to the main thread, which may itself be waiting for the lock.
 enum UiEffect {
-    ShowConsent(u64),
+    ShowConsent(u64, Option<mr_platform::TapMode>),
     CloseConsent,
     Notify(&'static str, String),
     /// Queue post-processing (transcription) for a finished recording.
@@ -75,6 +87,7 @@ enum UiEffect {
 /// Recording start/stop happen under the lock; UI effects afterwards.
 pub fn dispatch(app: &AppHandle, event: Event) {
     let shared = app.state::<Shared>();
+    let my_name = app.try_state::<crate::settings::SettingsStore>().map(|s| s.get().my_name).unwrap_or_default();
     let mut effects = Vec::new();
     let elapsed = {
         let mut ctl = shared.lock();
@@ -82,7 +95,7 @@ pub fn dispatch(app: &AppHandle, event: Event) {
         while !queue.is_empty() {
             let mut follow_up = Vec::new();
             for action in queue {
-                if let Some(ev) = apply(&mut ctl, &shared, action, &mut effects) {
+                if let Some(ev) = apply(&mut ctl, &shared, action, &my_name, &mut effects) {
                     follow_up.extend(ctl.detector.handle(ev));
                 }
             }
@@ -92,7 +105,7 @@ pub fn dispatch(app: &AppHandle, event: Event) {
     };
     for effect in effects {
         match effect {
-            UiEffect::ShowConsent(id) => ui::show_consent(app, id),
+            UiEffect::ShowConsent(id, meeting_app) => ui::show_consent(app, id, meeting_app),
             UiEffect::CloseConsent => ui::close_consent(app),
             UiEffect::Notify(title, body) => ui::notify(app, title, &body),
             UiEffect::Process(dir) => {
@@ -113,13 +126,20 @@ pub fn dispatch_async(app: &AppHandle, event: Event) {
 }
 
 /// Applies one action; may return an event to feed back (e.g. recording failed).
-fn apply(ctl: &mut Controller, shared: &Shared, action: Action, fx: &mut Vec<UiEffect>) -> Option<Event> {
+fn apply(ctl: &mut Controller, shared: &Shared, action: Action, my_name: &str, fx: &mut Vec<UiEffect>) -> Option<Event> {
     match action {
         Action::ShowPrompt { prompt_id } => {
-            fx.push(UiEffect::ShowConsent(prompt_id));
+            ctl.prompt_app = ctl.meeting_app;
+            fx.push(UiEffect::ShowConsent(prompt_id, ctl.prompt_app));
+            let app = ctl.prompt_app.map(|m| m.label()).unwrap_or("họp");
+            let scope = if ctl.prompt_app == Some(mr_platform::TapMode::Browser) {
+                " (sẽ ghi toàn bộ âm thanh của trình duyệt, kể cả các tab khác)"
+            } else {
+                ""
+            };
             fx.push(UiEffect::Notify(
-                "Phát hiện cuộc họp Teams",
-                "Ghi âm cuộc họp này? Trả lời trong cửa sổ ở góc màn hình.".into(),
+                "Phát hiện cuộc họp",
+                format!("Cuộc gọi {app}: ghi âm cuộc họp này?{scope} Trả lời trong cửa sổ ở góc màn hình."),
             ));
             None
         }
@@ -131,7 +151,12 @@ fn apply(ctl: &mut Controller, shared: &Shared, action: Action, fx: &mut Vec<UiE
             if ctl.recording.is_some() {
                 return None;
             }
-            match recording::start(&ctl.meetings_root, origin) {
+            // manual: the user did not pick an app, so record all system audio except this app
+            let app = match origin {
+                mr_core::detection::RecordingOrigin::Auto => ctl.prompt_app.take(),
+                mr_core::detection::RecordingOrigin::Manual => None,
+            };
+            match recording::start(&ctl.meetings_root, origin, app, my_name) {
                 Ok(active) => {
                     ctl.recording = Some(active);
                     None

@@ -135,6 +135,9 @@ mod tests {
             attempts: 0,
             whisper_model: None,
             llm_model: None,
+            meeting_type: Default::default(),
+            speaker_names: Default::default(),
+            source_app: None,
         };
         let id = MeetingId::parse(id).unwrap();
         crate::recording::write_meta(root, &id, &meta).unwrap();

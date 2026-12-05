@@ -5,7 +5,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 /** Seconds before the prompt closes by itself; no answer = do NOT record (mirrors mr-core). */
 const TIMEOUT_S = 60;
 
-export function ConsentPrompt({ promptId }: { promptId: number }) {
+const APP_LABEL: Record<string, string> = {
+  teams: "Teams",
+  zoom: "Zoom",
+  zalo: "Zalo",
+  browser: "trên trình duyệt",
+};
+
+export function ConsentPrompt({ promptId, app }: { promptId: number; app: string }) {
   const [left, setLeft] = useState(TIMEOUT_S);
   const [busy, setBusy] = useState(false);
 
@@ -36,10 +43,13 @@ export function ConsentPrompt({ promptId }: { promptId: number }) {
   return (
     <div className="consent" data-tauri-drag-region>
       <div className="consent-title" data-tauri-drag-region>
-        <span className="dot" /> Phát hiện cuộc họp Teams
+        <span className="dot" /> Phát hiện cuộc họp {APP_LABEL[app] ?? ""}
       </div>
       <p className="consent-question">Ghi âm cuộc họp này?</p>
       <p className="consent-note">
+        {app === "browser"
+          ? "Toàn bộ âm thanh trình duyệt (kể cả tab khác) sẽ được ghi. "
+          : ""}
         Hãy thông báo cho những người tham gia rằng cuộc họp đang được ghi âm. Dữ liệu chỉ lưu
         trên máy này.
       </p>

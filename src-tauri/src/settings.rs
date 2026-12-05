@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mr_ai::ollama::{valid_model_name, DEFAULT_MODEL};
+use mr_platform::TapMode;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -20,11 +21,24 @@ pub struct Settings {
     pub correct_transcript: bool,
     /// Ollama model used for proofreading and the meeting note.
     pub llm_model: String,
+    /// Meeting apps whose calls are detected (consent is asked every time).
+    pub watch_apps: Vec<TapMode>,
+    /// Name used instead of "Tôi" in new transcripts and notes.
+    pub my_name: String,
+    /// Obsidian (or any) folder notes are exported to; empty = not set.
+    pub export_dir: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { glossary: String::new(), correct_transcript: true, llm_model: DEFAULT_MODEL.to_owned() }
+        Self {
+            glossary: String::new(),
+            correct_transcript: true,
+            llm_model: DEFAULT_MODEL.to_owned(),
+            watch_apps: TapMode::MEETING_APPS.to_vec(),
+            my_name: String::new(),
+            export_dir: String::new(),
+        }
     }
 }
 
@@ -41,6 +55,16 @@ impl Settings {
         self.glossary = out.chars().take(MAX_GLOSSARY_CHARS).collect::<String>().trim().to_owned();
         if !valid_model_name(&self.llm_model) {
             self.llm_model = DEFAULT_MODEL.to_owned();
+        }
+        self.watch_apps.retain(|m| TapMode::MEETING_APPS.contains(m));
+        let mut seen = std::collections::HashSet::new();
+        self.watch_apps.retain(|m| seen.insert(*m));
+        self.my_name = crate::meeting_info::clean_name(&self.my_name);
+        if self.export_dir.chars().any(char::is_control)
+            || self.export_dir.len() > 1024
+            || !(self.export_dir.is_empty() || Path::new(&self.export_dir).is_absolute())
+        {
+            self.export_dir.clear();
         }
         self
     }
@@ -104,6 +128,9 @@ pub struct SettingsPatch {
     pub glossary: Option<String>,
     pub correct_transcript: Option<bool>,
     pub llm_model: Option<String>,
+    pub watch_apps: Option<Vec<TapMode>>,
+    pub my_name: Option<String>,
+    pub export_dir: Option<String>,
 }
 
 impl Settings {
@@ -116,6 +143,15 @@ impl Settings {
         }
         if let Some(m) = patch.llm_model {
             self.llm_model = m;
+        }
+        if let Some(w) = patch.watch_apps {
+            self.watch_apps = w;
+        }
+        if let Some(n) = patch.my_name {
+            self.my_name = n;
+        }
+        if let Some(d) = patch.export_dir {
+            self.export_dir = d;
         }
         self
     }
@@ -147,6 +183,7 @@ mod tests {
                 glossary: " Minh\nKubernetes \r\n\n QA\u{7}, iOS ".into(),
                 correct_transcript: false,
                 llm_model: "qwen3:8b".into(),
+                ..Settings::default()
             })
             .unwrap();
         assert_eq!(saved.glossary, "Minh, Kubernetes, QA, iOS");
@@ -161,7 +198,7 @@ mod tests {
         let store = SettingsStore::load(path);
         assert_eq!(store.get(), Settings::default());
         let saved = store
-            .set(Settings { glossary: "ă".repeat(5000), correct_transcript: true, llm_model: "../evil model".into() })
+            .set(Settings { glossary: "ă".repeat(5000), llm_model: "../evil model".into(), ..Settings::default() })
             .unwrap();
         assert_eq!(saved.glossary.chars().count(), MAX_GLOSSARY_CHARS);
         assert_eq!(saved.llm_model, DEFAULT_MODEL);
@@ -169,7 +206,12 @@ mod tests {
 
     #[test]
     fn patch_changes_only_given_fields() {
-        let base = Settings { glossary: "Lan".into(), correct_transcript: false, llm_model: "qwen3:8b".into() };
+        let base = Settings {
+            glossary: "Lan".into(),
+            correct_transcript: false,
+            llm_model: "qwen3:8b".into(),
+            ..Settings::default()
+        };
         let p: SettingsPatch = serde_json::from_str(r#"{"glossary":"Minh"}"#).unwrap();
         let out = base.clone().patched(p);
         assert_eq!((out.glossary.as_str(), out.correct_transcript, out.llm_model.as_str()), ("Minh", false, "qwen3:8b"));
@@ -182,5 +224,8 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"glossary":"Lan"}"#).unwrap();
         assert!(s.correct_transcript);
         assert_eq!(s.llm_model, DEFAULT_MODEL);
+        assert_eq!(s.watch_apps, TapMode::MEETING_APPS.to_vec());
+        let s: Settings = serde_json::from_str(r#"{"watchApps":["zoom","system_except_self","teams","zoom"]}"#).unwrap();
+        assert_eq!(s.sanitized().watch_apps, vec![TapMode::Zoom, TapMode::Teams]);
     }
 }

@@ -8,6 +8,7 @@ build = "build.rs"
 
 [dependencies]
 thiserror.workspace = true
+serde.workspace = true
 mr-audio = { path = "../mr-audio" }
 
 [target.'cfg(target_os = "windows")'.dependencies]

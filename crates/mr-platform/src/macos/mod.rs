@@ -7,7 +7,7 @@ pub use system_source::SystemAudioSource;
 
 use std::ffi::{c_void, CStr};
 
-use crate::{PlatformError, TapFormat, TapMode, TeamsActivity};
+use crate::{AppActivity, PlatformError, TapFormat, TapMode};
 
 /// Boxed frame handler; called on the Core Audio real-time thread.
 type Handler = Box<dyn FnMut(&[f32], u16, u64) + Send>;
@@ -51,10 +51,7 @@ impl ProcessTap {
         let mut rate = 0.0f64;
         let mut channels = 0u32;
         let mut err = [0 as std::ffi::c_char; 512];
-        let raw_mode = match mode {
-            TapMode::Teams => ffi::MODE_TEAMS,
-            TapMode::SystemExceptSelf => ffi::MODE_SYSTEM,
-        };
+        let raw_mode = raw_mode(mode);
         // SAFETY: all pointers are valid for the duration of the call; `handler` outlives the tap.
         let handle = unsafe {
             ffi::mr_tap_start(
@@ -97,27 +94,38 @@ impl Drop for ProcessTap {
     }
 }
 
-/// Current Teams audio activity (for meeting detection).
-pub fn teams_activity() -> Result<TeamsActivity, PlatformError> {
-    // SAFETY: plain call without arguments.
-    let flags = unsafe { ffi::mr_teams_activity() };
+fn raw_mode(mode: TapMode) -> i32 {
+    match mode {
+        TapMode::Teams => ffi::MODE_TEAMS,
+        TapMode::SystemExceptSelf => ffi::MODE_SYSTEM,
+        TapMode::Zoom => ffi::MODE_ZOOM,
+        TapMode::Zalo => ffi::MODE_ZALO,
+        TapMode::Browser => ffi::MODE_BROWSER,
+    }
+}
+
+/// Current audio activity of a meeting app (for meeting detection). `SystemExceptSelf`
+/// has no activity of its own.
+pub fn app_activity(app: TapMode) -> Result<AppActivity, PlatformError> {
+    if app == TapMode::SystemExceptSelf {
+        return Ok(AppActivity::default());
+    }
+    // SAFETY: plain call with an integer argument.
+    let flags = unsafe { ffi::mr_app_activity(raw_mode(app)) };
     if flags < 0 {
         return Err(PlatformError::Query("Core Audio process list unavailable".into()));
     }
-    Ok(TeamsActivity {
-        running: flags & ffi::TEAMS_PRESENT != 0,
-        input_active: flags & ffi::TEAMS_INPUT != 0,
-        output_active: flags & ffi::TEAMS_OUTPUT != 0,
+    Ok(AppActivity {
+        running: flags & ffi::APP_PRESENT != 0,
+        input_active: flags & ffi::APP_INPUT != 0,
+        output_active: flags & ffi::APP_OUTPUT != 0,
     })
 }
 
 /// Identifies what a tap in `mode` would capture right now (processes + output device);
 /// None if there is nothing to tap or Core Audio failed. See `mr_tap_signature`.
 pub fn system_audio_signature(mode: TapMode) -> Option<String> {
-    let raw_mode = match mode {
-        TapMode::Teams => ffi::MODE_TEAMS,
-        TapMode::SystemExceptSelf => ffi::MODE_SYSTEM,
-    };
+    let raw_mode = raw_mode(mode);
     let mut buf = [0 as std::ffi::c_char; 1024];
     // SAFETY: buf is valid for its length; the bridge NUL-terminates within it.
     let n = unsafe { ffi::mr_tap_signature(raw_mode, buf.as_mut_ptr(), buf.len()) };

@@ -2,22 +2,23 @@
 
 > **Cài cho người dùng (không cần build):** xem [docs/INSTALL.md](docs/INSTALL.md).
 
-App menu bar (macOS 14.2+) ghi âm cuộc họp Microsoft Teams, chạy hoàn toàn trên máy:
+App menu bar (macOS 14.2+) ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet (trình duyệt) và cuộc gọi Zalo, chạy hoàn toàn trên máy:
 ghi âm → transcript (whisper.cpp) → ghi chú cuộc họp tiếng Việt (Ollama · qwen2.5:7b-instruct).
 
 ## Cách hoạt động
-1. Khi Teams bắt đầu dùng micro (vào cuộc gọi), một hộp thoại nhỏ hỏi **Ghi âm?** (tự huỷ sau vài giây).
-2. Đồng ý → ghi 2 track: `mic.wav` (Tôi) và `system.wav` (âm thanh Teams). Kết thúc cuộc gọi → tự dừng.
+1. Khi app họp được theo dõi (Teams, Zoom, trình duyệt cho Google Meet, Zalo — chọn trong *AI & cài đặt*) bắt đầu dùng micro, một hộp thoại nhỏ hỏi **Ghi âm?** (tự huỷ sau vài giây).
+2. Đồng ý → ghi 2 track: `mic.wav` (Tôi) và `system.wav` (chỉ âm thanh của app họp đó). Kết thúc cuộc gọi → tự dừng.
    Có thể bắt đầu/dừng tay từ menu bar.
 3. Sau khi dừng: tạo `transcript.txt/.srt/.json`, rồi `note.md` (tóm tắt, quyết định, việc cần làm, câu hỏi mở).
-4. Menu bar → **Lịch sử cuộc họp…** (hoặc mở lại app từ Finder) để xem ghi chú, transcript, chạy lại.
+4. Menu bar → **Lịch sử cuộc họp…** (hoặc mở lại app từ Finder) để xem, sửa, tìm kiếm, nghe lại từng câu, hỏi AI,
+   đổi tên người nói / mẫu biên bản, xuất (Markdown, checklist, Obsidian, Word, PDF) và xem tổng hợp theo tuần.
 
 Dữ liệu: `~/Library/Application Support/vn.local.meetingrecorder/meetings/<ngày_giờ_tên>/`.
 File âm thanh đã có transcript được chuyển vào Thùng rác sau 30 ngày.
 
 ## Yêu cầu
 - Model whisper (≈575 MB): tải trong cửa sổ **AI & cài đặt** (kiểm tra SHA-256).
-- Ollama: `brew install ollama` và `ollama pull qwen2.5:7b-instruct`. App tự chạy `ollama serve` khi cần.
+- Ollama: `brew install ollama`; tải / xoá model ngay trong **AI & cài đặt**. App tự chạy `ollama serve` khi cần.
 - Quyền: Micro và "Ghi âm thanh hệ thống" (macOS sẽ hỏi lần đầu).
 
 ## Phát triển

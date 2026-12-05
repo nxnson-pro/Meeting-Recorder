@@ -5,12 +5,20 @@ use tauri_plugin_notification::NotificationExt;
 
 const CONSENT_LABEL: &str = "consent";
 const CONSENT_W: f64 = 380.0;
-const CONSENT_H: f64 = 178.0;
+const CONSENT_H: f64 = 196.0;
 
 /// Small always-on-top window in the top-right corner asking to record.
-pub fn show_consent(app: &AppHandle, prompt_id: u64) {
+/// `meeting_app` names the app in the prompt (a fixed key, never free text).
+pub fn show_consent(app: &AppHandle, prompt_id: u64, meeting_app: Option<mr_platform::TapMode>) {
     close_consent(app);
-    let url = WebviewUrl::App(format!("index.html?view=consent&prompt={prompt_id}").into());
+    let key = match meeting_app {
+        Some(mr_platform::TapMode::Teams) => "teams",
+        Some(mr_platform::TapMode::Zoom) => "zoom",
+        Some(mr_platform::TapMode::Zalo) => "zalo",
+        Some(mr_platform::TapMode::Browser) => "browser",
+        _ => "",
+    };
+    let url = WebviewUrl::App(format!("index.html?view=consent&prompt={prompt_id}&app={key}").into());
     let mut builder = WebviewWindowBuilder::new(app, CONSENT_LABEL, url)
         .title("Ghi âm cuộc họp?")
         .inner_size(CONSENT_W, CONSENT_H)

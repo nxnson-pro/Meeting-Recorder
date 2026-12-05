@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::detection::RecordingOrigin;
 use crate::error::{CoreError, Result};
 use crate::meeting_id::MeetingId;
+use crate::template::MeetingType;
+use crate::transcript::{clean_speaker_name, SpeakerNames};
 
 /// Current `meta.json` schema version. Files without a version are `0`.
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -80,6 +82,15 @@ pub struct MeetingMeta {
     pub whisper_model: Option<String>,
     #[serde(default)]
     pub llm_model: Option<String>,
+    /// Note template.
+    #[serde(default)]
+    pub meeting_type: MeetingType,
+    /// Names given to the two speakers.
+    #[serde(default)]
+    pub speaker_names: SpeakerNames,
+    /// Meeting app the call came from ("Zoom", "Microsoft Teams"…), if known.
+    #[serde(default)]
+    pub source_app: Option<String>,
 }
 
 impl MeetingMeta {
@@ -114,6 +125,17 @@ impl MeetingMeta {
             |m: &Option<String>| m.as_deref().is_none_or(|m| allowed_models.contains(&m));
         if !model_ok(&self.whisper_model) || !model_ok(&self.llm_model) {
             return Err(CoreError::InvalidMeta("model is not in the allowlist"));
+        }
+        // whisper never needs more than a few seconds; this bound keeps sample math sane
+        if self.sync_offset_ms.unsigned_abs() > 600_000 {
+            return Err(CoreError::InvalidMeta("sync offset out of range"));
+        }
+        let names = &self.speaker_names;
+        if clean_speaker_name(&names.me) != names.me || clean_speaker_name(&names.others) != names.others {
+            return Err(CoreError::InvalidMeta("speaker name is not clean"));
+        }
+        if self.source_app.as_ref().is_some_and(|a| a.len() > 64 || a.chars().any(char::is_control)) {
+            return Err(CoreError::InvalidMeta("source app is invalid"));
         }
         if self.ended_at.is_some_and(|end| end < self.started_at) {
             return Err(CoreError::InvalidMeta("ended_at is before started_at"));

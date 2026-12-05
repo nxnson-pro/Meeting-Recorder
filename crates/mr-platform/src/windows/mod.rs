@@ -17,25 +17,28 @@ use mr_audio::{AudioError, AudioSource, CaptureSink, MicSource, StreamFormat};
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 
-use crate::{PlatformError, TapMode, TeamsActivity};
+use crate::{AppActivity, PlatformError, TapMode};
 
 const MIC_CONSENT: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
-/// Teams is "in a call" when Windows reports it is using the microphone right now
-/// (LastUsedTimeStop == 0 on its consent-store entry). Covers new Teams (packaged,
-/// `MSTeams_8wekyb3d8bbwe`) and classic Teams (`NonPackaged\...#Teams.exe`).
-pub fn teams_activity() -> Result<TeamsActivity, PlatformError> {
+/// An app is "in a call" when Windows reports it is using the microphone right now
+/// (LastUsedTimeStop == 0 on its consent-store entry). Covers packaged apps (new Teams:
+/// `MSTeams_8wekyb3d8bbwe`) and classic ones (`NonPackaged\...#Teams.exe`).
+pub fn app_activity(app: TapMode) -> Result<AppActivity, PlatformError> {
+    if app == TapMode::SystemExceptSelf {
+        return Ok(AppActivity::default());
+    }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let root = hkcu.open_subkey(MIC_CONSENT).map_err(|e| PlatformError::Query(e.to_string()))?;
-    let mut active = in_use_teams(&root);
+    let mut active = in_use(&root, app);
     if let Ok(non_packaged) = root.open_subkey("NonPackaged") {
-        active |= in_use_teams(&non_packaged);
+        active |= in_use(&non_packaged, app);
     }
-    Ok(TeamsActivity { running: active, input_active: active, output_active: false })
+    Ok(AppActivity { running: active, input_active: active, output_active: false })
 }
 
-fn in_use_teams(key: &RegKey) -> bool {
-    key.enum_keys().filter_map(Result::ok).filter(|name| is_teams_key(name)).any(|name| {
+fn in_use(key: &RegKey, app: TapMode) -> bool {
+    key.enum_keys().filter_map(Result::ok).filter(|name| is_app_key(name, app)).any(|name| {
         key.open_subkey(&name)
             .and_then(|k| k.get_value::<u64, _>("LastUsedTimeStop"))
             .map(|stop| stop == 0)
@@ -43,10 +46,18 @@ fn in_use_teams(key: &RegKey) -> bool {
     })
 }
 
-/// Consent-store subkey names that belong to Microsoft Teams.
-pub(crate) fn is_teams_key(name: &str) -> bool {
+/// Consent-store subkey names that belong to a meeting app.
+pub(crate) fn is_app_key(name: &str, app: TapMode) -> bool {
     let n = name.to_ascii_lowercase();
-    n.starts_with("msteams_") || n.ends_with("#teams.exe") || n.ends_with("#ms-teams.exe")
+    match app {
+        TapMode::Teams => n.starts_with("msteams_") || n.ends_with("#teams.exe") || n.ends_with("#ms-teams.exe"),
+        TapMode::Zoom => n.ends_with("#zoom.exe"),
+        TapMode::Zalo => n.ends_with("#zalo.exe"),
+        TapMode::Browser => ["#chrome.exe", "#msedge.exe", "#firefox.exe", "#brave.exe", "#opera.exe", "#browser.exe"]
+            .iter()
+            .any(|exe| n.ends_with(exe)),
+        TapMode::SystemExceptSelf => false,
+    }
 }
 
 /// System audio as an `AudioSource` (WASAPI loopback of the default output device).

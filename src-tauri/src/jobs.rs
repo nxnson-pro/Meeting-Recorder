@@ -12,6 +12,7 @@ use mr_ai::correct::correct_meeting;
 use mr_ai::summary::summarize_meeting;
 use mr_ai::pipeline::transcribe_meeting;
 use mr_ai::whisper::{SileroVad, WhisperOptions, WhisperTranscriber};
+use mr_core::template::SummaryOptions;
 use mr_core::job::{next_stage_on_resume, JobStatus, MeetingMeta, Stage};
 use mr_core::mapreduce::MapResult;
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
@@ -220,7 +221,13 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
             .ended_at
             .map(|e| (e - meta.started_at).num_milliseconds().max(0) as u64)
             .unwrap_or(0);
-        let note = MeetingNote { title: meta.title.clone(), started_at: meta.started_at, duration_ms, summary: MapResult::default() };
+        let note = MeetingNote {
+            title: meta.title.clone(),
+            started_at: meta.started_at,
+            duration_ms,
+            summary: MapResult::default(),
+            options: SummaryOptions { meeting_type: meta.meeting_type, speakers: meta.speaker_names.clone() },
+        };
         summarize_meeting(&dir, note, &mut client, &mut |_, _| {})?;
         Ok(client.model_name().to_owned())
     })();
@@ -258,7 +265,7 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
 /// Makes sure the local Ollama server answers with the model pulled; starts `ollama serve`
 /// (installed binary only, never downloads anything) if nothing listens yet.
 /// Ready = server up, model pulled, and the model runs on this machine (never a cloud model).
-fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
+pub(crate) fn ensure_ollama(client: &OllamaClient) -> mr_ai::Result<()> {
     let ready = client.is_ready()? || (start_ollama_server(client) && client.is_ready()?);
     if !ready {
         return Err(mr_ai::AiError::LlmUnavailable("ollama not ready".into()));

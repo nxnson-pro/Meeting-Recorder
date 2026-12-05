@@ -13,7 +13,7 @@ use std::time::Duration;
 #[cfg(target_os = "macos")]
 fn main() -> ExitCode {
     use mr_audio::{AudioSource, MicSource, Recorder};
-    use mr_platform::{teams_activity, SystemAudioSource, TapMode};
+    use mr_platform::{app_activity, SystemAudioSource, TapMode};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(out_dir) = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from) else {
@@ -33,11 +33,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match teams_activity() {
+    match app_activity(TapMode::Teams) {
         Ok(a) => println!("teams: running={} mic={} playing={}", a.running, a.input_active, a.output_active),
         Err(e) => println!("teams: unknown ({e})"),
     }
-    if mode == TapMode::Teams && !matches!(teams_activity(), Ok(a) if a.running) {
+    if mode == TapMode::Teams && !matches!(app_activity(TapMode::Teams), Ok(a) if a.running) {
         println!("Teams has no audio client; falling back to whole-system capture");
         mode = TapMode::SystemExceptSelf;
     }

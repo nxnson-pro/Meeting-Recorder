@@ -9,8 +9,8 @@ public typealias MRFramesCallback = @convention(c) (
     _ channels: UInt32, _ hostTime: UInt64
 ) -> Void
 
-/// Tap mode passed to `mr_tap_start`.
-private let modeTeams: Int32 = 0
+/// Tap mode passed to `mr_tap_start`: 0 Teams, 1 whole system except this process,
+/// 2 Zoom, 3 Zalo, 4 browsers (Google Meet…). Apps are matched by `belongsTo(mode:)`.
 private let modeSystem: Int32 = 1
 
 private func writeError(_ message: String, _ buf: UnsafeMutablePointer<CChar>?, _ len: Int) {
@@ -20,7 +20,7 @@ private func writeError(_ message: String, _ buf: UnsafeMutablePointer<CChar>?, 
     buf[bytes.count] = 0
 }
 
-/// Starts a process tap. mode 0 = Teams processes only, 1 = whole system except this process.
+/// Starts a process tap of one meeting app's processes (or the whole system, mode 1).
 /// On success returns an opaque handle (release with `mr_tap_stop`) and fills rate/channels;
 /// on failure returns NULL and writes a message into `errBuf`.
 @_cdecl("mr_tap_start")
@@ -32,15 +32,12 @@ public func mr_tap_start(
     do {
         let processes = try listAudioProcesses()
         let target: TapTarget
-        switch mode {
-        case modeTeams:
-            let teams = processes.filter { isTeamsBundle($0.bundleID) }.map(\.objectID)
-            guard !teams.isEmpty else { throw CoreAudioError.message("Teams is not running an audio client") }
-            target = .processes(teams)
-        case modeSystem:
+        if mode == modeSystem {
             target = .systemExcluding(processes.filter { $0.pid == getpid() }.map(\.objectID))
-        default:
-            throw CoreAudioError.message("unknown tap mode \(mode)")
+        } else {
+            let app = processes.filter { belongsTo(mode: mode, $0.bundleID) }.map(\.objectID)
+            guard !app.isEmpty else { throw CoreAudioError.message("app (mode \(mode)) is not running an audio client") }
+            target = .processes(app)
         }
         let capture = ProcessTapCapture()
         try capture.start(target: target) { samples, channels, hostTime in
@@ -66,14 +63,14 @@ public func mr_tap_stop(_ handle: UnsafeMutableRawPointer?) {
     capture.stop()
 }
 
-/// Teams activity snapshot for meeting detection. Bit flags:
-/// 1 = a Teams audio client exists, 2 = Teams is capturing input (mic), 4 = Teams is playing output.
+/// Activity of one meeting app (tap mode 0, 2, 3 or 4) for meeting detection. Bit flags:
+/// 1 = an audio client exists, 2 = it is capturing input (mic), 4 = it is playing output.
 /// Returns -1 if Core Audio could not be queried.
-@_cdecl("mr_teams_activity")
-public func mr_teams_activity() -> Int32 {
+@_cdecl("mr_app_activity")
+public func mr_app_activity(_ mode: Int32) -> Int32 {
     guard let processes = try? listAudioProcesses() else { return -1 }
     var flags: Int32 = 0
-    for p in processes where isTeamsBundle(p.bundleID) {
+    for p in processes where p.pid != getpid() && belongsTo(mode: mode, p.bundleID) {
         flags |= 1
         if p.isRunningInput { flags |= 2 }
         if p.isRunningOutput { flags |= 4 }
@@ -89,17 +86,14 @@ public func mr_teams_activity() -> Int32 {
 public func mr_tap_signature(_ mode: Int32, _ buf: UnsafeMutablePointer<CChar>?, _ len: Int) -> Int {
     do {
         let signature: String
-        switch mode {
-        case modeTeams:
-            let teams = try listAudioProcesses().filter { isTeamsBundle($0.bundleID) }.map(\.objectID)
-            // Same device choice as ProcessTapCapture.start.
-            guard let device = teams.lazy.flatMap({ deviceUIDs(ofProcess: $0, scope: kAudioObjectPropertyScopeOutput) }).first
-            else { return 0 }
-            signature = "teams:\(teams.sorted())@\(device)"
-        case modeSystem:
+        if mode == modeSystem {
             signature = "system@\(try defaultOutputDeviceUID())"
-        default:
-            return -1
+        } else {
+            let app = try listAudioProcesses().filter { belongsTo(mode: mode, $0.bundleID) }.map(\.objectID)
+            // Same device choice as ProcessTapCapture.start.
+            guard let device = app.lazy.flatMap({ deviceUIDs(ofProcess: $0, scope: kAudioObjectPropertyScopeOutput) }).first
+            else { return 0 }
+            signature = "app\(mode):\(app.sorted())@\(device)"
         }
         writeError(signature, buf, len)
         return min(signature.utf8.count, max(len - 1, 0))

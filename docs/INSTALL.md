@@ -1,6 +1,6 @@
 # Cài Meeting Recorder trên Mac
 
-App ghi âm cuộc họp Microsoft Teams, tạo transcript và biên bản họp bằng AI **chạy hoàn toàn trên máy** (không gửi dữ liệu đi đâu).
+App ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet và cuộc gọi Zalo, tạo transcript và biên bản họp bằng AI **chạy hoàn toàn trên máy** (không gửi dữ liệu đi đâu).
 
 ## 1. Yêu cầu
 
@@ -27,13 +27,9 @@ App ghi âm cuộc họp Microsoft Teams, tạo transcript và biên bản họp
 ## 3. Cài AI tóm tắt (Ollama) — làm một lần
 
 1. Tải và cài Ollama: <https://ollama.com/download>
-2. Mở Terminal, chạy (tải ~4,7 GB):
+2. Mở app → **Lịch sử cuộc họp…** → tab **AI & cài đặt** → mục *AI viết biên bản* → bấm **Tải** ở model `qwen2.5:7b-instruct` (~4,7 GB). Không cần gõ lệnh.
 
-   ```bash
-   ollama pull qwen2.5:7b-instruct
-   ```
-
-App tự bật Ollama khi cần, bạn không phải mở nó mỗi lần.
+App tự bật Ollama khi cần, bạn không phải mở nó mỗi lần. Model không dùng nữa thì bấm **Xoá** ngay trong danh sách để giải phóng ổ đĩa.
 
 ## 4. Tải model nhận dạng giọng nói — làm một lần
 
@@ -49,7 +45,7 @@ Trong tab **AI & cài đặt** nên làm thêm:
 Lần đầu ghi âm, macOS sẽ hỏi hai quyền — chọn **Allow** cả hai:
 
 - **Microphone** — ghi giọng của bạn.
-- **System Audio Recording** — ghi tiếng người khác trong Teams.
+- **System Audio Recording** — ghi tiếng người khác trong cuộc gọi (chỉ tiếng của app họp, không ghi nhạc hay âm thanh khác).
 
 Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Microphone** và **Screen & System Audio Recording** → bật cho Meeting Recorder.
 
@@ -57,16 +53,22 @@ Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Micro
 
 ## 6. Sử dụng
 
-- Khi bạn vào cuộc gọi Teams, app hiện hộp **“Ghi âm cuộc họp này?”** → bấm **Ghi âm** (không bấm gì thì hộp tự đóng và không ghi). Hoặc tự bấm **Bắt đầu ghi âm** trên thanh menu.
+- Khi bạn vào cuộc gọi Teams, Zoom, Google Meet (Chrome, Edge, Firefox, Arc, Brave, Cốc Cốc — chưa hỗ trợ Safari) hoặc Zalo, app hiện hộp **“Ghi âm cuộc họp này?”** → bấm **Ghi âm** (không bấm gì thì hộp tự đóng và không ghi). Hoặc tự bấm **Bắt đầu ghi âm** trên thanh menu.
 - Kết thúc cuộc họp → app tự tạo transcript rồi biên bản họp (vài phút, tuỳ độ dài). Có thông báo khi xong.
 - Xem lại ở **Lịch sử cuộc họp…**: tab *Ghi chú*, *Transcript*, *Bản gốc* (transcript trước khi AI sửa chính tả).
+- **Tìm kiếm**: ô tìm ở đầu danh sách tìm trong tên, ghi chú và transcript của mọi cuộc họp (gõ không dấu cũng được); bấm kết quả để nhảy tới đúng chỗ.
+- **Nghe lại**: ở tab *Transcript*, bấm ▶ trước một câu để nghe lại đoạn đó (khi file ghi âm còn, tức trong 30 ngày).
+- **Thông tin**: đổi tên cuộc họp, đặt tên thật cho “Tôi”/“Người khác”, chọn loại cuộc họp (standup, 1-1, review yêu cầu, gặp khách hàng) rồi **Tạo lại ghi chú** để có biên bản theo mẫu.
+- **Xuất**: sao chép Markdown, sao chép việc cần làm dạng checklist, lưu vào thư mục Obsidian (chọn thư mục trong *AI & cài đặt*), xuất Word, in / lưu PDF.
+- **Hỏi AI**: hỏi về nội dung cuộc họp (chạy trên máy), câu trả lời kèm mốc thời gian để nghe lại.
+- **Tuần**: tổng hợp quyết định, việc cần làm, câu hỏi mở của các cuộc họp trong tuần.
 - **Hãy báo cho người tham gia trước khi ghi âm.**
 
 ## 7. Gỡ cài đặt
 
 1. Thoát app (thanh menu → **Thoát Meeting Recorder**), xoá `Meeting Recorder` trong Applications.
 2. Dữ liệu (bản ghi, model) nằm ở `~/Library/Application Support/vn.local.meetingrecorder` — xoá thư mục này nếu không cần giữ.
-3. Gỡ model AI tóm tắt: `ollama rm qwen2.5:7b-instruct`.
+3. Gỡ model AI tóm tắt: trước khi xoá app, vào **AI & cài đặt** → bấm **Xoá** ở model đã tải.
 
 ## Gặp lỗi?
 
@@ -75,4 +77,5 @@ Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Micro
 | "Meeting Recorder is damaged and can't be opened" | Chạy lệnh `xattr` ở bước 2.3 |
 | Transcript chỉ có giọng mình, không có người khác | Kiểm tra quyền **System Audio Recording** (bước 5) |
 | Báo "Ollama chưa chạy hoặc chưa có model" | Làm lại bước 3, rồi bấm **Thử lại** trong Lịch sử cuộc họp |
+| Không thấy hỏi ghi âm khi họp Zoom/Meet/Zalo | Kiểm tra app đó được tích trong **AI & cài đặt → Phát hiện cuộc họp**; Google Meet cần trình duyệt đang dùng micro |
 | Báo thiếu model giọng nói | Làm bước 4 |

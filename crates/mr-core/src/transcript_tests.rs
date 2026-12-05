@@ -258,3 +258,23 @@ fn plain_text_format() {
     );
     assert_eq!(to_plain_text(&[]), "");
 }
+
+#[test]
+fn relabel_changes_only_speaker_prefixes() {
+    let names = SpeakerNames { me: "Sơn".into(), others: String::new() };
+    let text = "[00:00:01] Tôi: chào Người khác: không đổi\n[00:00:02] Người khác: ok\nghi chú\n";
+    assert_eq!(
+        relabel_plain_text(text, &names),
+        "[00:00:01] Sơn: chào Người khác: không đổi\n[00:00:02] Người khác: ok\nghi chú\n"
+    );
+    assert_eq!(relabel_plain_text(text, &SpeakerNames::default()), text);
+}
+
+#[test]
+fn speaker_names_are_cleaned() {
+    assert_eq!(clean_speaker_name("  Anh\n [Minh]: QA  "), "Anh Minh QA");
+    assert_eq!(clean_speaker_name(&"a".repeat(100)).chars().count(), MAX_SPEAKER_NAME_CHARS);
+    let names = SpeakerNames { me: " ".into(), others: "Khách".into() };
+    assert_eq!(names.label(Speaker::Me), "Tôi");
+    assert_eq!(names.label(Speaker::Others), "Khách");
+}

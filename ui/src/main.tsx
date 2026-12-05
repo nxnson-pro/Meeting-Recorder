@@ -11,7 +11,7 @@ const view = params.get("view");
 function App() {
   if (view === "consent") {
     const promptId = Number(params.get("prompt"));
-    return <ConsentPrompt promptId={promptId} />;
+    return <ConsentPrompt promptId={promptId} app={params.get("app") ?? ""} />;
   }
   if (view === "main") {
     return <MainWindow />;

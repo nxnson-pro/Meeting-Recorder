@@ -7,6 +7,9 @@ mod jobs;
 mod models;
 mod recording;
 mod retention;
+mod docx;
+mod meeting_info;
+mod tools;
 mod settings;
 mod tray;
 mod ui;
@@ -33,13 +36,26 @@ fn consent_answer(app: AppHandle, prompt_id: u64, accept: bool) {
     controller::dispatch_async(&app, event);
 }
 
-/// Samples Teams activity once per second and feeds it to the detector.
+/// Samples the watched meeting apps once per second and feeds the busiest to the detector.
 fn spawn_detector_loop(app: AppHandle) {
     std::thread::Builder::new()
         .name("teams-detector".into())
         .spawn(move || loop {
             let shared = app.state::<Shared>();
-            let activity = mr_platform::teams_activity().unwrap_or_default();
+            let watched = app.state::<settings::SettingsStore>().get().watch_apps;
+            let picked = mr_platform::pick_meeting_app(&watched, |m| mr_platform::app_activity(m).unwrap_or_default());
+            // While recording, follow the app the recording taps (a second app using the mic
+            // must neither end it nor change what is recorded).
+            let activity = match shared.recording_mode() {
+                Some(mode) if mode != mr_platform::TapMode::SystemExceptSelf => {
+                    mr_platform::app_activity(mode).unwrap_or_default()
+                }
+                Some(_) => picked.map(|p| p.1).unwrap_or_default(),
+                None => {
+                    shared.set_meeting_app(picked.map(|p| p.0));
+                    picked.map(|p| p.1).unwrap_or_default()
+                }
+            };
             let snapshot = SignalSnapshot {
                 teams_running: activity.running,
                 teams_input_active: activity.input_active,
@@ -60,6 +76,7 @@ fn spawn_detector_loop(app: AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .invoke_handler(tauri::generate_handler![
             consent_answer,
@@ -74,9 +91,21 @@ pub fn run() {
             commands::set_autostart,
             commands::llm_models,
             commands::pull_llm_model,
+            commands::delete_llm_model,
             commands::save_note,
             commands::get_transcript_lines,
             commands::save_transcript_lines,
+            meeting_info::set_meeting_info,
+            tools::search_meetings,
+            tools::audio_clip,
+            tools::action_items,
+            tools::export_note_to_folder,
+            tools::export_note_docx,
+            tools::pick_export_dir,
+            tools::print_main,
+            tools::weekly_digest,
+            tools::export_digest_to_folder,
+            tools::ask_meeting,
             settings::get_settings,
             settings::set_settings,
         ])

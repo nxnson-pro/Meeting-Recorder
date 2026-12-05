@@ -10,7 +10,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--signatures") {
         use mr_platform::{system_audio_signature, TapMode};
-        println!("teams:  {:?}", system_audio_signature(TapMode::Teams));
+        for app in TapMode::MEETING_APPS {
+            println!("{:<8} {:?}", app.label(), system_audio_signature(app));
+        }
         println!("system: {:?}", system_audio_signature(TapMode::SystemExceptSelf));
         println!("mic:    {:?}", mr_audio::MicSource::default_input_name());
         return;
@@ -22,7 +24,9 @@ fn main() {
         mr_platform::TapMode::Teams
     };
 
-    println!("teams activity: {:?}", mr_platform::teams_activity());
+    for app in mr_platform::TapMode::MEETING_APPS {
+        println!("{} activity: {:?}", app.label(), mr_platform::app_activity(app));
+    }
 
     let peak = Arc::new(AtomicU32::new(0));
     let peak_rt = Arc::clone(&peak);

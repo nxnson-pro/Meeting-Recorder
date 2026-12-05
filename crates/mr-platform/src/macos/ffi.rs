@@ -14,10 +14,13 @@ pub type FramesCallback = unsafe extern "C" fn(
 
 pub const MODE_TEAMS: i32 = 0;
 pub const MODE_SYSTEM: i32 = 1;
+pub const MODE_ZOOM: i32 = 2;
+pub const MODE_ZALO: i32 = 3;
+pub const MODE_BROWSER: i32 = 4;
 
-pub const TEAMS_PRESENT: i32 = 1;
-pub const TEAMS_INPUT: i32 = 2;
-pub const TEAMS_OUTPUT: i32 = 4;
+pub const APP_PRESENT: i32 = 1;
+pub const APP_INPUT: i32 = 2;
+pub const APP_OUTPUT: i32 = 4;
 
 extern "C" {
     pub fn mr_tap_start(
@@ -32,7 +35,7 @@ extern "C" {
 
     pub fn mr_tap_stop(handle: *mut c_void);
 
-    pub fn mr_teams_activity() -> i32;
+    pub fn mr_app_activity(mode: i32) -> i32;
 
     pub fn mr_tap_signature(mode: i32, buf: *mut c_char, len: usize) -> isize;
 }

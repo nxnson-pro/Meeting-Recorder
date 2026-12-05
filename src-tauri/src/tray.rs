@@ -18,7 +18,7 @@ pub struct TrayItems {
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "status", "Đang theo dõi Teams…", false, None::<&str>)?;
+    let status = MenuItem::with_id(app, "status", "Đang theo dõi cuộc họp…", false, None::<&str>)?;
     let start = MenuItem::with_id(app, "start", "Bắt đầu ghi âm", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "Dừng ghi âm", false, None::<&str>)?;
     let history = MenuItem::with_id(app, "history", "Lịch sử cuộc họp…", true, None::<&str>)?;
@@ -65,7 +65,7 @@ pub fn refresh(app: &AppHandle, elapsed: Option<u64>) {
     let _ = items.stop.set_enabled(recording);
     let status = match elapsed {
         Some(s) => format!("Đang ghi âm — {:02}:{:02}", s / 60, s % 60),
-        None => "Đang theo dõi Teams…".to_owned(),
+        None => "Đang theo dõi cuộc họp…".to_owned(),
     };
     let _ = items.status.set_text(status);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {

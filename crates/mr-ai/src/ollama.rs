@@ -162,6 +162,14 @@ impl OllamaClient {
             .unwrap_or_default())
     }
 
+    /// Removes this client's model from the local server (`DELETE /api/delete`), freeing its
+    /// disk space. Ollama answers 404 if it is not installed.
+    pub fn delete(&self) -> Result<()> {
+        let body = serde_json::to_vec(&json!({ "model": self.model })).map_err(|e| AiError::Llm(e.to_string()))?;
+        self.request("DELETE", "/api/delete", Some(&body), Duration::from_secs(30))?;
+        Ok(())
+    }
+
     /// Downloads this client's model through the local server (`/api/pull`), reporting
     /// (bytes done, total) of the layer being downloaded. Ollama streams one JSON object per
     /// line; with HTTP/1.0 the body is plain and ends when the server closes the connection.
@@ -413,6 +421,18 @@ mod tests {
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /api/pull HTTP/1.0\r\n"), "{req}");
         assert!(req.contains("\"model\":\"qwen3:8b\""), "{req}");
+    }
+
+    #[test]
+    fn delete_sends_model_name() {
+        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n");
+        OllamaClient::new("gemma3:4b", port).unwrap().delete().unwrap();
+        let req = h.join().unwrap();
+        assert!(req.starts_with("DELETE /api/delete HTTP/1.0\r\n"), "{req}");
+        assert!(req.contains("\"model\":\"gemma3:4b\""), "{req}");
+        let (port, h) = serve_once("HTTP/1.0 404 Not Found\r\n\r\n{\"error\":\"model not found\"}");
+        assert!(OllamaClient::new("gemma3:4b", port).unwrap().delete().is_err());
+        h.join().unwrap();
     }
 
     #[test]

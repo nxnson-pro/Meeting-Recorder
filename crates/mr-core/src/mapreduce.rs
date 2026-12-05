@@ -86,6 +86,9 @@ pub struct MapResult {
     /// Main topics.
     #[serde(deserialize_with = "crate::lenient::list")]
     pub chu_de: Vec<String>,
+    /// Items of the template's extra section (see `template::MeetingType`).
+    #[serde(deserialize_with = "crate::lenient::list", skip_serializing_if = "Vec::is_empty")]
+    pub muc_rieng: Vec<String>,
 }
 
 /// How to summarise a transcript.
@@ -230,6 +233,7 @@ fn clean_opt(v: Option<String>) -> Option<String> {
 
 fn clean(r: MapResult) -> MapResult {
     MapResult {
+        muc_rieng: clean_list(r.muc_rieng),
         tom_tat: r.tom_tat.trim().to_string(),
         quyet_dinh: clean_list(r.quyet_dinh),
         viec_can_lam: r
@@ -290,6 +294,7 @@ pub fn reduce(results: &[MapResult]) -> MapResult {
         viec_can_lam: actions,
         cau_hoi_mo: merge_list(|r| &r.cau_hoi_mo),
         chu_de: merge_list(|r| &r.chu_de),
+        muc_rieng: merge_list(|r| &r.muc_rieng),
     }
 }
 
