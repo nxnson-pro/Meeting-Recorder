@@ -120,7 +120,9 @@ impl TrackRecorder {
     pub fn swap_source(&mut self, mut source: Box<dyn AudioSource>) -> Result<StreamFormat> {
         let (sink, reader) = CaptureSink::new(RING_CAPACITY_SAMPLES);
         let format = source.start(sink)?;
-        if let Err(e) = Downmixer::new(format.channels).and_then(|_| Resampler16k::new(format.sample_rate)) {
+        if let Err(e) =
+            Downmixer::new(format.channels).and_then(|_| Resampler16k::new(format.sample_rate))
+        {
             source.stop();
             return Err(e);
         }
@@ -128,7 +130,9 @@ impl TrackRecorder {
         self.source.stop();
         self.source = source;
         self.format = format;
-        self.swaps.send((reader, format)).map_err(|_| AudioError::WorkerPanicked)?;
+        self.swaps
+            .send((reader, format))
+            .map_err(|_| AudioError::WorkerPanicked)?;
         Ok(format)
     }
 
@@ -200,7 +204,12 @@ impl Pipeline {
         })
     }
 
-    fn run(mut self, mut reader: CaptureReader, swaps: &Receiver<Swap>, stop: &AtomicBool) -> Result<WorkerOutput> {
+    fn run(
+        mut self,
+        mut reader: CaptureReader,
+        swaps: &Receiver<Swap>,
+        stop: &AtomicBool,
+    ) -> Result<WorkerOutput> {
         let mut raw = Vec::with_capacity(RING_CAPACITY_SAMPLES);
         let mut mono = Vec::new();
         let mut out16 = Vec::new();
@@ -266,7 +275,13 @@ impl Pipeline {
     }
 
     /// Downmix + resample + write one block; returns 16 kHz frames written.
-    fn write_block(&mut self, raw: &[f32], mono: &mut Vec<f32>, out16: &mut Vec<f32>, since_flush: &mut u64) -> Result<u64> {
+    fn write_block(
+        &mut self,
+        raw: &[f32],
+        mono: &mut Vec<f32>,
+        out16: &mut Vec<f32>,
+        since_flush: &mut u64,
+    ) -> Result<u64> {
         mono.clear();
         out16.clear();
         self.downmixer.process(raw, mono);
@@ -296,8 +311,12 @@ impl Pipeline {
 /// its real position, given `written` frames since the track's `origin_ns`. 0 if unknown,
 /// if the new source is not behind, or if the gap is implausible.
 pub(crate) fn gap_frames(origin_ns: Option<u64>, next_ns: Option<u64>, written: u64) -> u64 {
-    let (Some(origin), Some(next)) = (origin_ns, next_ns) else { return 0 };
-    let Some(elapsed_ns) = next.checked_sub(origin) else { return 0 };
+    let (Some(origin), Some(next)) = (origin_ns, next_ns) else {
+        return 0;
+    };
+    let Some(elapsed_ns) = next.checked_sub(origin) else {
+        return 0;
+    };
     let expected = (elapsed_ns as u128 * u128::from(TARGET_SAMPLE_RATE) / 1_000_000_000) as u64;
     let gap = expected.saturating_sub(written);
     if gap > MAX_SWAP_GAP_FRAMES {

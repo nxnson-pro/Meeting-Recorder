@@ -8,6 +8,21 @@ import remarkGfm from "remark-gfm";
 export const BLOCKED_ELEMENTS = ["a", "img"];
 
 /** Lowercase without Vietnamese diacritics (đ → d), for matching search hits in the page. */
+/** Props that make a non-button element clickable with the mouse and the keyboard. */
+export function clickable(action: () => void) {
+  return {
+    role: "button" as const,
+    tabIndex: 0,
+    onClick: action,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        action();
+      }
+    },
+  };
+}
+
 export function foldVi(s: string): string {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "d").toLowerCase();
 }
@@ -67,7 +82,12 @@ export function useClipPlayer(onError: (e: string) => void) {
           url.current = u;
           const a = new Audio(u);
           audio.current = a;
-          a.onended = () => setPlaying((k) => (k === key ? null : k));
+          a.onended = () => {
+            if (req.current !== mine) return;
+            URL.revokeObjectURL(u);
+            if (url.current === u) url.current = null;
+            setPlaying((k) => (k === key ? null : k));
+          };
           return a.play();
         })
         .catch((e) => {
@@ -127,7 +147,7 @@ export function SearchResults({
   return (
     <ul className="meeting-list">
       {hits.map((h, i) => (
-        <li key={`${h.id}-${h.kind}-${h.line}-${i}`} className="meeting hit" onClick={() => onPick(h, hitsQuery)}>
+        <li key={`${h.id}-${h.kind}-${h.line}-${i}`} className="meeting hit" {...clickable(() => onPick(h, hitsQuery))}>
           <div className="meeting-title">{h.title}</div>
           <div className="meeting-meta">
             {new Date(h.startedAt).toLocaleDateString("vi-VN")} · {KIND_LABEL[h.kind]}
@@ -315,6 +335,7 @@ export function DigestView({ onError }: { onError: (e: string) => void }) {
     let live = true;
     setInfo("");
     setAskOverwrite(false);
+    setDigest(null); // never show (or export) last week's digest under the new date
     invoke<{ weekStart: string; key: string; markdown: string }>("weekly_digest", { date })
       .then((d) => live && setDigest(d))
       .catch((e) => live && onError(String(e)));

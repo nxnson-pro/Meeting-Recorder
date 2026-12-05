@@ -13,7 +13,10 @@ fn main() {
         for app in TapMode::MEETING_APPS {
             println!("{:<8} {:?}", app.label(), system_audio_signature(app));
         }
-        println!("system: {:?}", system_audio_signature(TapMode::SystemExceptSelf));
+        println!(
+            "system: {:?}",
+            system_audio_signature(TapMode::SystemExceptSelf)
+        );
         println!("mic:    {:?}", mr_audio::MicSource::default_input_name());
         return;
     }
@@ -25,7 +28,11 @@ fn main() {
     };
 
     for app in mr_platform::TapMode::MEETING_APPS {
-        println!("{} activity: {:?}", app.label(), mr_platform::app_activity(app));
+        println!(
+            "{} activity: {:?}",
+            app.label(),
+            mr_platform::app_activity(app)
+        );
     }
 
     let peak = Arc::new(AtomicU32::new(0));

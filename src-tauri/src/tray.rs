@@ -18,28 +18,53 @@ pub struct TrayItems {
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "status", "Đang theo dõi cuộc họp…", false, None::<&str>)?;
+    let status = MenuItem::with_id(
+        app,
+        "status",
+        "Đang theo dõi cuộc họp…",
+        false,
+        None::<&str>,
+    )?;
     let start = MenuItem::with_id(app, "start", "Bắt đầu ghi âm", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "Dừng ghi âm", false, None::<&str>)?;
     let history = MenuItem::with_id(app, "history", "Lịch sử cuộc họp…", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Mở thư mục bản ghi", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Thoát Meeting Recorder", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Thoát MeeRe", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&status, &PredefinedMenuItem::separator(app)?, &start, &stop, &PredefinedMenuItem::separator(app)?, &history, &open, &quit],
+        &[
+            &status,
+            &PredefinedMenuItem::separator(app)?,
+            &start,
+            &stop,
+            &PredefinedMenuItem::separator(app)?,
+            &history,
+            &open,
+            &quit,
+        ],
     )?;
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(icon)
-        .tooltip("Meeting Recorder")
+        .tooltip("MeeRe — AI meeting recorder")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| {
             let shared = app.state::<Shared>();
             match event.id.as_ref() {
-                "start" => dispatch_async(app, Event::ManualStart { at_ms: shared.now_ms() }),
-                "stop" => dispatch_async(app, Event::ManualStop { at_ms: shared.now_ms() }),
+                "start" => dispatch_async(
+                    app,
+                    Event::ManualStart {
+                        at_ms: shared.now_ms(),
+                    },
+                ),
+                "stop" => dispatch_async(
+                    app,
+                    Event::ManualStop {
+                        at_ms: shared.now_ms(),
+                    },
+                ),
                 "history" => crate::ui::show_main(app),
                 "open" => {
                     let root = shared.meetings_root();
@@ -52,14 +77,20 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    app.manage(TrayItems { status, start, stop });
+    app.manage(TrayItems {
+        status,
+        start,
+        stop,
+    });
     Ok(())
 }
 
 /// Updates menu items and the menu-bar title ("● 12:34" while recording).
 /// `elapsed` = seconds recorded so far, or None when idle. Must not lock `Shared`.
 pub fn refresh(app: &AppHandle, elapsed: Option<u64>) {
-    let Some(items) = app.try_state::<TrayItems>() else { return };
+    let Some(items) = app.try_state::<TrayItems>() else {
+        return;
+    };
     let recording = elapsed.is_some();
     let _ = items.start.set_enabled(!recording);
     let _ = items.stop.set_enabled(recording);
@@ -71,8 +102,8 @@ pub fn refresh(app: &AppHandle, elapsed: Option<u64>) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let title = elapsed.map(|s| format!("● {:02}:{:02}", s / 60, s % 60));
         let tooltip = match &title {
-            Some(t) => format!("Meeting Recorder — đang ghi {t}"),
-            None => "Meeting Recorder".to_owned(),
+            Some(t) => format!("MeeRe — đang ghi {t}"),
+            None => "MeeRe".to_owned(),
         };
         let _ = tray.set_title(title);
         let _ = tray.set_tooltip(Some(tooltip));
@@ -83,7 +114,12 @@ pub fn refresh(app: &AppHandle, elapsed: Option<u64>) {
 pub fn quit(app: &AppHandle) {
     let shared = app.state::<Shared>();
     if shared.is_recording() {
-        dispatch(app, Event::ManualStop { at_ms: shared.now_ms() });
+        dispatch(
+            app,
+            Event::ManualStop {
+                at_ms: shared.now_ms(),
+            },
+        );
     }
     app.exit(0);
 }

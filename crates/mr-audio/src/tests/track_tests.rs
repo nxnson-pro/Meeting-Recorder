@@ -172,7 +172,10 @@ fn dropping_without_stop_finalizes_file() {
 fn gap_frames_aligns_to_host_clock() {
     use crate::track::gap_frames;
     // 2 s after origin, 1.5 s written -> 0.5 s of silence
-    assert_eq!(gap_frames(Some(1_000), Some(1_000 + 2_000_000_000), 24_000), 8_000);
+    assert_eq!(
+        gap_frames(Some(1_000), Some(1_000 + 2_000_000_000), 24_000),
+        8_000
+    );
     // unknown times, new source not behind, or implausible -> no padding
     assert_eq!(gap_frames(None, Some(5), 0), 0);
     assert_eq!(gap_frames(Some(10), Some(5), 0), 0);
@@ -197,7 +200,13 @@ fn swap_source_continues_same_file_with_new_format_and_gap() {
         .with_host_time_start(2_500_000_000);
     let b_done = b.done_flag();
     let fmt = track.swap_source(Box::new(b)).expect("swap");
-    assert_eq!(fmt, StreamFormat { sample_rate: 16_000, channels: 1 });
+    assert_eq!(
+        fmt,
+        StreamFormat {
+            sample_rate: 16_000,
+            channels: 1
+        }
+    );
     assert!(wait_for(Duration::from_secs(5), || b_done.load(Ordering::Acquire)));
     let stats = track.stop().expect("stop");
 
@@ -208,7 +217,12 @@ fn swap_source_continues_same_file_with_new_format_and_gap() {
     let (_, samples) = read_wav(&path);
     let silent = &samples[17_000..23_000]; // well inside the gap
     assert!(silent.iter().all(|s| *s == 0), "gap is not silent");
-    assert!(samples[26_000..30_000].iter().any(|s| s.unsigned_abs() > 1_000), "second source missing");
+    assert!(
+        samples[26_000..30_000]
+            .iter()
+            .any(|s| s.unsigned_abs() > 1_000),
+        "second source missing"
+    );
 }
 
 #[test]
@@ -228,7 +242,10 @@ fn failed_swap_keeps_the_old_source() {
     let a = MockAudioSource::new("mic", 440.0, 48_000, 1, Duration::from_millis(500)).paced(false);
     let done = a.done_flag();
     let mut track = TrackRecorder::start(Box::new(a), &path).expect("start");
-    assert!(matches!(track.swap_source(Box::new(Broken)), Err(AudioError::NoInputDevice)));
+    assert!(matches!(
+        track.swap_source(Box::new(Broken)),
+        Err(AudioError::NoInputDevice)
+    ));
     assert!(wait_for(Duration::from_secs(5), || done.load(Ordering::Acquire)));
     let stats = track.stop().expect("stop");
     assert_duration(stats.frames_written_16k, 0.5);

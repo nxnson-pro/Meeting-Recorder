@@ -88,13 +88,18 @@ pub fn relabel_plain_text(text: &str, names: &SpeakerNames) -> String {
 }
 
 fn relabel_line(line: &str, names: &SpeakerNames) -> String {
-    let Some(close) = line.find("] ") else { return line.to_owned() };
+    let Some(close) = line.find("] ") else {
+        return line.to_owned();
+    };
     if !line.starts_with('[') {
         return line.to_owned();
     }
     let (head, rest) = line.split_at(close + 2);
     for speaker in [Speaker::Me, Speaker::Others] {
-        if let Some(body) = rest.strip_prefix(speaker.label()).and_then(|b| b.strip_prefix(':')) {
+        if let Some(body) = rest
+            .strip_prefix(speaker.label())
+            .and_then(|b| b.strip_prefix(':'))
+        {
             return format!("{head}{}:{body}", names.label(speaker));
         }
     }

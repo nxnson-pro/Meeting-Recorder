@@ -33,7 +33,10 @@ impl AudioSource for SystemAudioSource {
         .map_err(|e| AudioError::Device(e.to_string()))?;
         let format = tap.format();
         self.tap = Some(tap);
-        Ok(StreamFormat { sample_rate: format.sample_rate, channels: format.channels })
+        Ok(StreamFormat {
+            sample_rate: format.sample_rate,
+            channels: format.channels,
+        })
     }
 
     fn stop(&mut self) {

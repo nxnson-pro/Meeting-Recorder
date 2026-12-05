@@ -19,7 +19,8 @@ use winreg::RegKey;
 
 use crate::{AppActivity, PlatformError, TapMode};
 
-const MIC_CONSENT: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+const MIC_CONSENT: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
 /// An app is "in a call" when Windows reports it is using the microphone right now
 /// (LastUsedTimeStop == 0 on its consent-store entry). Covers packaged apps (new Teams:
@@ -29,33 +30,58 @@ pub fn app_activity(app: TapMode) -> Result<AppActivity, PlatformError> {
         return Ok(AppActivity::default());
     }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let root = hkcu.open_subkey(MIC_CONSENT).map_err(|e| PlatformError::Query(e.to_string()))?;
+    let root = hkcu
+        .open_subkey(MIC_CONSENT)
+        .map_err(|e| PlatformError::Query(e.to_string()))?;
     let mut active = in_use(&root, app);
     if let Ok(non_packaged) = root.open_subkey("NonPackaged") {
         active |= in_use(&non_packaged, app);
     }
-    Ok(AppActivity { running: active, input_active: active, output_active: false })
+    Ok(AppActivity {
+        running: active,
+        input_active: active,
+        output_active: false,
+    })
 }
 
 fn in_use(key: &RegKey, app: TapMode) -> bool {
-    key.enum_keys().filter_map(Result::ok).filter(|name| is_app_key(name, app)).any(|name| {
-        key.open_subkey(&name)
-            .and_then(|k| k.get_value::<u64, _>("LastUsedTimeStop"))
-            .map(|stop| stop == 0)
-            .unwrap_or(false)
-    })
+    key.enum_keys()
+        .filter_map(Result::ok)
+        .filter(|name| is_app_key(name, app))
+        .any(|name| {
+            key.open_subkey(&name)
+                .map(|k| {
+                    // in use = started at some point and not stopped since (an entry that was
+                    // never used has both values 0)
+                    let start = k.get_value::<u64, _>("LastUsedTimeStart").unwrap_or(0);
+                    let stop = k.get_value::<u64, _>("LastUsedTimeStop").unwrap_or(1);
+                    start > 0 && stop == 0
+                })
+                .unwrap_or(false)
+        })
 }
 
 /// Consent-store subkey names that belong to a meeting app.
 pub(crate) fn is_app_key(name: &str, app: TapMode) -> bool {
     let n = name.to_ascii_lowercase();
     match app {
-        TapMode::Teams => n.starts_with("msteams_") || n.ends_with("#teams.exe") || n.ends_with("#ms-teams.exe"),
+        TapMode::Teams => {
+            n.starts_with("msteams_") || n.ends_with("#teams.exe") || n.ends_with("#ms-teams.exe")
+        }
         TapMode::Zoom => n.ends_with("#zoom.exe"),
         TapMode::Zalo => n.ends_with("#zalo.exe"),
-        TapMode::Browser => ["#chrome.exe", "#msedge.exe", "#firefox.exe", "#brave.exe", "#opera.exe", "#browser.exe"]
-            .iter()
-            .any(|exe| n.ends_with(exe)),
+        TapMode::Browser => [
+            "#chrome.exe",
+            "#msedge.exe",
+            "#firefox.exe",
+            "#brave.exe",
+            "#opera.exe",
+            "#browser.exe",
+            "#vivaldi.exe",
+            "#arc.exe",
+        ]
+        .iter()
+        .any(|exe| n.ends_with(exe)),
         TapMode::SystemExceptSelf => false,
     }
 }
@@ -69,7 +95,11 @@ pub struct SystemAudioSource {
 
 impl SystemAudioSource {
     pub fn new(mode: TapMode) -> Self {
-        Self { mode, inner: MicSource::default_output_loopback(), keep_alive: None }
+        Self {
+            mode,
+            inner: MicSource::default_output_loopback(),
+            keep_alive: None,
+        }
     }
 
     pub fn mode(&self) -> TapMode {
@@ -135,5 +165,8 @@ fn silent<T: SizedSample + Send + 'static>(
 /// Identifies the device loopback would capture now (the default output's name).
 pub fn system_audio_signature(_mode: TapMode) -> Option<String> {
     let device = cpal::default_host().default_output_device()?;
-    device.description().ok().map(|d| format!("output@{}", d.name()))
+    device
+        .description()
+        .ok()
+        .map(|d| format!("output@{}", d.name()))
 }

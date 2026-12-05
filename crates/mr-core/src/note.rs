@@ -92,7 +92,10 @@ pub fn render_note(note: &MeetingNote) -> String {
         escape_md_inline(note.options.speakers.label(Speaker::Others)),
     );
     if note.options.meeting_type != Default::default() {
-        out.push_str(&format!("- **Loại cuộc họp:** {}\n", note.options.meeting_type.label()));
+        out.push_str(&format!(
+            "- **Loại cuộc họp:** {}\n",
+            note.options.meeting_type.label()
+        ));
     }
 
     let summary: Vec<String> = s
@@ -198,7 +201,11 @@ pub fn section_body(md: &str, heading: &str) -> String {
 /// `- item` lines of a section body (Markdown kept as is).
 pub fn bullet_items(body: &str) -> Vec<String> {
     body.lines()
-        .filter_map(|l| l.trim().strip_prefix("- ").or_else(|| l.trim().strip_prefix("* ")))
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("- ")
+                .or_else(|| l.trim().strip_prefix("* "))
+        })
         .map(|l| l.trim().to_owned())
         .filter(|l| !l.is_empty())
         .collect()
@@ -210,7 +217,10 @@ pub fn action_rows(body: &str) -> Vec<(String, Option<String>, Option<String>)> 
     let mut rows = Vec::new();
     for line in body.lines().map(str::trim) {
         if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            let item = item.trim_start_matches("[ ] ").trim_start_matches("[x] ").trim();
+            let item = item
+                .trim_start_matches("[ ] ")
+                .trim_start_matches("[x] ")
+                .trim();
             if !item.is_empty() {
                 rows.push((item.to_owned(), None, None));
             }
@@ -221,10 +231,18 @@ pub fn action_rows(body: &str) -> Vec<(String, Option<String>, Option<String>)> 
         }
         let cells = split_row(line);
         // header and separator rows
-        if cells.first().is_some_and(|c| c == "Việc" || c.chars().all(|ch| ch == '-' || ch == ':')) {
+        if cells
+            .first()
+            .is_some_and(|c| c == "Việc" || c.chars().all(|ch| ch == '-' || ch == ':'))
+        {
             continue;
         }
-        let get = |i: usize| cells.get(i).map(|c| c.trim().to_owned()).filter(|c| !c.is_empty() && c != MISSING_CELL);
+        let get = |i: usize| {
+            cells
+                .get(i)
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty() && c != MISSING_CELL)
+        };
         if let Some(task) = get(0) {
             rows.push((task, get(1), get(2)));
         }
@@ -235,7 +253,10 @@ pub fn action_rows(body: &str) -> Vec<(String, Option<String>, Option<String>)> 
 /// Splits a Markdown table row on `|` not escaped by a backslash.
 fn split_row(line: &str) -> Vec<String> {
     let inner = line.trim().trim_start_matches('|');
-    let inner = inner.strip_suffix('|').filter(|s| !s.ends_with('\\')).unwrap_or(inner);
+    let inner = inner
+        .strip_suffix('|')
+        .filter(|s| !s.ends_with('\\'))
+        .unwrap_or(inner);
     let mut cells = vec![String::new()];
     let mut escaped = false;
     for c in inner.chars() {
@@ -447,19 +468,42 @@ mod tests {
             duration_ms: 0,
             summary: MapResult {
                 viec_can_lam: vec![
-                    ActionItem { viec: "Sửa a|b".into(), nguoi_phu_trach: Some("An".into()), han: None },
-                    ActionItem { viec: "Viết test".into(), nguoi_phu_trach: None, han: Some("thứ Hai".into()) },
+                    ActionItem {
+                        viec: "Sửa a|b".into(),
+                        nguoi_phu_trach: Some("An".into()),
+                        han: None,
+                    },
+                    ActionItem {
+                        viec: "Viết test".into(),
+                        nguoi_phu_trach: None,
+                        han: Some("thứ Hai".into()),
+                    },
                 ],
                 ..MapResult::default()
             },
             options: Default::default(),
         };
         let md = render_note(&note);
-        assert_eq!(action_checklist(&md), "- [ ] Sửa a\\|b — @An\n- [ ] Viết test (hạn: thứ Hai)\n");
+        assert_eq!(
+            action_checklist(&md),
+            "- [ ] Sửa a\\|b — @An\n- [ ] Viết test (hạn: thứ Hai)\n"
+        );
         let edited = "# T\n\n## Việc cần làm\n\n- Gọi khách\n\n## Câu hỏi còn mở\n\n- Ai?\n";
         assert_eq!(action_checklist(edited), "- [ ] Gọi khách\n");
-        assert_eq!(bullet_items(&section_body(edited, "Câu hỏi còn mở")), vec!["Ai?"]);
+        assert_eq!(
+            bullet_items(&section_body(edited, "Câu hỏi còn mở")),
+            vec!["Ai?"]
+        );
         assert_eq!(action_checklist("# Trống\n"), "");
-        assert_eq!(section_body(&render_note(&MeetingNote { summary: MapResult::default(), ..note }), "Quyết định"), "");
+        assert_eq!(
+            section_body(
+                &render_note(&MeetingNote {
+                    summary: MapResult::default(),
+                    ..note
+                }),
+                "Quyết định"
+            ),
+            ""
+        );
     }
 }

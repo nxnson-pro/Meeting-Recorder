@@ -68,13 +68,18 @@ impl ProcessTap {
             // SAFETY: the tap never started, so nothing else references `handler`.
             drop(unsafe { Box::from_raw(handler) });
             // SAFETY: the bridge always NUL-terminates within err_len.
-            let message = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned();
+            let message = unsafe { CStr::from_ptr(err.as_ptr()) }
+                .to_string_lossy()
+                .into_owned();
             return Err(PlatformError::TapStart(message));
         }
         Ok(Self {
             handle,
             handler,
-            format: TapFormat { sample_rate: rate.round() as u32, channels: channels.min(u16::MAX as u32) as u16 },
+            format: TapFormat {
+                sample_rate: rate.round() as u32,
+                channels: channels.min(u16::MAX as u32) as u16,
+            },
         })
     }
 
@@ -113,7 +118,9 @@ pub fn app_activity(app: TapMode) -> Result<AppActivity, PlatformError> {
     // SAFETY: plain call with an integer argument.
     let flags = unsafe { ffi::mr_app_activity(raw_mode(app)) };
     if flags < 0 {
-        return Err(PlatformError::Query("Core Audio process list unavailable".into()));
+        return Err(PlatformError::Query(
+            "Core Audio process list unavailable".into(),
+        ));
     }
     Ok(AppActivity {
         running: flags & ffi::APP_PRESENT != 0,
@@ -133,5 +140,9 @@ pub fn system_audio_signature(mode: TapMode) -> Option<String> {
         return None;
     }
     // SAFETY: NUL-terminated by the bridge.
-    Some(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+    Some(
+        unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }

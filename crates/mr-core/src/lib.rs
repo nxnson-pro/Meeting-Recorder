@@ -1,4 +1,4 @@
-//! Pure logic for Meeting Recorder. No OS, audio or network dependencies,
+//! Pure logic for MeeRe. No OS, audio or network dependencies,
 //! so everything here is unit-testable and fast.
 
 pub mod chunking;

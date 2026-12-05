@@ -6,7 +6,10 @@ use crate::{AiError, Result};
 /// A file whose header was never finalized should be fixed first with
 /// `mr_audio::repair_wav_header`.
 pub fn read_wav_16k_mono(path: &Path) -> Result<Vec<f32>> {
-    let err = |reason: String| AiError::Audio { path: path.to_owned(), reason };
+    let err = |reason: String| AiError::Audio {
+        path: path.to_owned(),
+        reason,
+    };
     let mut reader = hound::WavReader::open(path).map_err(|e| err(e.to_string()))?;
     let spec = reader.spec();
     if spec.sample_rate != 16_000 || spec.channels != 1 {

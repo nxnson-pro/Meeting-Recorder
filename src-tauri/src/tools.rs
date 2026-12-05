@@ -34,7 +34,9 @@ fn read_small(path: &Path) -> String {
 }
 
 fn all_meetings(root: &Path) -> Vec<(MeetingId, MeetingMeta)> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
     let mut out: Vec<(MeetingId, MeetingMeta)> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok())
@@ -44,8 +46,12 @@ fn all_meetings(root: &Path) -> Vec<(MeetingId, MeetingMeta)> {
     out
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ---------- F1: search ----------
@@ -68,10 +74,15 @@ static SEARCH_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 
 /// Meetings whose title, note or transcript contain `query` (accents and case ignored).
 #[tauri::command]
-pub async fn search_meetings(shared: State<'_, Shared>, query: String) -> Result<Vec<SearchHit>, String> {
+pub async fn search_meetings(
+    shared: State<'_, Shared>,
+    query: String,
+) -> Result<Vec<SearchHit>, String> {
     use std::sync::atomic::Ordering;
     let generation = SEARCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let Some(q) = prepare_query(&query) else { return Ok(Vec::new()) };
+    let Some(q) = prepare_query(&query) else {
+        return Ok(Vec::new());
+    };
     let root = shared.meetings_root();
     blocking(move || {
         let mut hits = Vec::new();
@@ -101,8 +112,16 @@ pub async fn search_meetings(shared: State<'_, Shared>, query: String) -> Result
             // one line per transcript segment, so the index is the segment to jump to
             if let Ok(segments) = read_segments(&root.join(id.as_str())) {
                 let names = &meta.speaker_names;
-                let text: String =
-                    segments.iter().map(|s| format!("{}: {}\n", names.label(s.speaker), s.text.replace('\n', " "))).collect();
+                let text: String = segments
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{}: {}\n",
+                            names.label(s.speaker),
+                            s.text.replace('\n', " ")
+                        )
+                    })
+                    .collect();
                 for h in find_lines(&text, &q, MAX_HITS_PER_MEETING) {
                     found.push(hit("transcript", h.line, h.snippet));
                 }
@@ -134,7 +153,8 @@ pub async fn audio_clip(
     }
     let dir = root.join(id.as_str());
     let bytes = blocking(move || {
-        mr_ai::clip::clip_wav(&dir, meta.sync_offset_ms, start_ms, end_ms).map_err(|_| "không còn file ghi âm để nghe lại".to_owned())
+        mr_ai::clip::clip_wav(&dir, meta.sync_offset_ms, start_ms, end_ms)
+            .map_err(|_| "không còn file ghi âm để nghe lại".to_owned())
     })
     .await?;
     Ok(tauri::ipc::Response::new(bytes))
@@ -146,19 +166,46 @@ pub async fn audio_clip(
 #[tauri::command]
 pub async fn action_items(shared: State<'_, Shared>, id: String) -> Result<String, String> {
     let id = parse_id(&id)?;
-    Ok(action_checklist(&read_small(&meeting_file(&shared.meetings_root(), &id, FileKind::Note))))
+    Ok(action_checklist(&read_small(&meeting_file(
+        &shared.meetings_root(),
+        &id,
+        FileKind::Note,
+    ))))
 }
 
 /// File name without characters that are invalid or special on macOS, Windows or Obsidian.
 pub fn safe_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if c.is_control() || "/\\:*?\"<>|#^[]".contains(c) { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|#^[]".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed: String = joined.chars().take(100).collect::<String>().trim_matches(['.', ' ']).to_owned();
+    let trimmed: String = joined
+        .chars()
+        .take(100)
+        .collect::<String>()
+        .trim_matches(['.', ' '])
+        .to_owned();
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
     if trimmed.is_empty() {
         "Cuộc họp".to_owned()
+    } else if reserved {
+        format!("Cuộc họp {trimmed}")
     } else {
         trimmed
     }
@@ -204,13 +251,17 @@ fn write_export(dir: &Path, name: &str, contents: &str, overwrite: bool) -> Resu
     if overwrite {
         write_text_atomic(&path, contents)?;
     } else {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                "EXISTS".to_owned()
-            } else {
-                format!("không ghi được file: {e}")
-            }
-        })?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "EXISTS".to_owned()
+                } else {
+                    format!("không ghi được file: {e}")
+                }
+            })?;
         if let Err(e) = f.write_all(contents.as_bytes()) {
             drop(f);
             let _ = std::fs::remove_file(&path);
@@ -236,14 +287,22 @@ pub async fn export_note_to_folder(
         return Err("chưa có ghi chú".into());
     }
     let dir = export_dir(&settings)?;
-    let name = format!("{} {}.md", meta.started_at.format("%Y-%m-%d %H%M"), safe_file_name(&meta.title));
+    let name = format!(
+        "{} {}.md",
+        meta.started_at.format("%Y-%m-%d %H%M"),
+        safe_file_name(&meta.title)
+    );
     write_export(&dir, &name, &obsidian_markdown(&meta, &note), overwrite)
 }
 
 /// Asks where to save (native dialog, opened here so the webview can never choose a path by
 /// itself) and writes the note as a Word file. Returns the path, or `None` if cancelled.
 #[tauri::command]
-pub async fn export_note_docx(app: AppHandle, shared: State<'_, Shared>, id: String) -> Result<Option<String>, String> {
+pub async fn export_note_docx(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    id: String,
+) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
@@ -260,13 +319,24 @@ pub async fn export_note_docx(app: AppHandle, shared: State<'_, Shared>, id: Str
             .set_file_name(format!("{}.docx", safe_file_name(&meta.title)))
             .add_filter("Word", &["docx"])
             .blocking_save_file();
-        let Some(picked) = picked else { return Ok(None) };
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
         let mut target = picked.into_path().map_err(|e| e.to_string())?;
-        if !target.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
+        if !target
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+        {
             target.set_extension("docx");
         }
         let bytes = crate::docx::markdown_to_docx(&note)?;
-        let tmp = target.with_file_name(format!(".{}.tmp", target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+        let tmp = target.with_file_name(format!(
+            ".{}.tmp",
+            target
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        ));
         let _ = std::fs::remove_file(&tmp);
         std::fs::OpenOptions::new()
             .write(true)
@@ -285,14 +355,23 @@ pub async fn export_note_docx(app: AppHandle, shared: State<'_, Shared>, id: Str
 
 /// Asks for the export (Obsidian) folder with the native dialog and saves it in the settings.
 #[tauri::command]
-pub async fn pick_export_dir(app: AppHandle, settings: State<'_, SettingsStore>) -> Result<String, String> {
+pub async fn pick_export_dir(
+    app: AppHandle,
+    settings: State<'_, SettingsStore>,
+) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let handle = app.clone();
     let picked = blocking(move || {
-        Ok(handle.dialog().file().set_title("Chọn thư mục lưu ghi chú").blocking_pick_folder())
+        Ok(handle
+            .dialog()
+            .file()
+            .set_title("Chọn thư mục lưu ghi chú")
+            .blocking_pick_folder())
     })
     .await?;
-    let Some(dir) = picked else { return Ok(settings.get().export_dir) };
+    let Some(dir) = picked else {
+        return Ok(settings.get().export_dir);
+    };
     let dir = dir.into_path().map_err(|e| e.to_string())?;
     let saved = settings.update(|mut s| {
         s.export_dir = dir.to_string_lossy().into_owned();
@@ -327,7 +406,11 @@ fn digest_for(root: &Path, monday: NaiveDate) -> String {
         .filter(|(_, m)| (monday..next).contains(&m.started_at.date_naive()))
         .filter_map(|(id, m)| {
             let note = read_small(&meeting_file(root, &id, FileKind::Note));
-            (!note.is_empty()).then_some(DigestMeeting { title: m.title, started_at: m.started_at, note })
+            (!note.is_empty()).then_some(DigestMeeting {
+                title: m.title,
+                started_at: m.started_at,
+                note,
+            })
         })
         .collect();
     render_digest(monday, &meetings)
@@ -347,7 +430,11 @@ pub async fn weekly_digest(shared: State<'_, Shared>, date: String) -> Result<Di
     blocking(move || {
         let markdown = digest_for(&root, monday);
         let key = week_key(monday);
-        Ok(Digest { week_start: monday.format("%Y-%m-%d").to_string(), key, markdown })
+        Ok(Digest {
+            week_start: monday.format("%Y-%m-%d").to_string(),
+            key,
+            markdown,
+        })
     })
     .await
 }
@@ -360,15 +447,24 @@ pub async fn export_digest_to_folder(
     week_start: String,
     overwrite: bool,
 ) -> Result<String, String> {
-    let monday = NaiveDate::parse_from_str(&week_start, "%Y-%m-%d").map_err(|_| "ngày không hợp lệ".to_owned())?;
+    let monday = NaiveDate::parse_from_str(&week_start, "%Y-%m-%d")
+        .map_err(|_| "ngày không hợp lệ".to_owned())?;
     if monday.weekday() != chrono::Weekday::Mon {
         return Err("ngày không hợp lệ".into());
     }
     let dir = export_dir(&settings)?;
     let root = shared.meetings_root();
     let markdown = blocking(move || Ok(digest_for(&root, monday))).await?;
-    let fm = format!("---\ntype: weekly-digest\nweek: {}\ntags: [meeting, digest]\n---\n\n", week_key(monday));
-    write_export(&dir, &format!("Tổng hợp họp {}.md", week_key(monday)), &(fm + &markdown), overwrite)
+    let fm = format!(
+        "---\ntype: weekly-digest\nweek: {}\ntags: [meeting, digest]\n---\n\n",
+        week_key(monday)
+    );
+    write_export(
+        &dir,
+        &format!("Tổng hợp họp {}.md", week_key(monday)),
+        &(fm + &markdown),
+        overwrite,
+    )
 }
 
 // ---------- F3: questions ----------
@@ -393,20 +489,31 @@ pub async fn ask_meeting(
     if question.chars().count() > mr_ai::qa::MAX_QUESTION_CHARS {
         return Err("câu hỏi quá dài".into());
     }
+    // like the job queue: no LLM while recording (memory pressure drops audio)
+    if shared.is_recording() {
+        return Err("đang ghi âm, hỏi lại sau khi dừng ghi".into());
+    }
     let root = shared.meetings_root();
     let model = settings.get().llm_model;
     blocking(move || {
         let meta = read_meta(&root, &id)?;
         let note = read_small(&meeting_file(&root, &id, FileKind::Note));
-        let transcript =
-            relabel_plain_text(&read_small(&meeting_file(&root, &id, FileKind::TranscriptTxt)), &meta.speaker_names);
+        let transcript = relabel_plain_text(
+            &read_small(&meeting_file(&root, &id, FileKind::TranscriptTxt)),
+            &meta.speaker_names,
+        );
         if transcript.trim().is_empty() && note.trim().is_empty() {
             return Err("cuộc họp chưa có transcript".into());
         }
         let mut client = OllamaClient::new(&model, DEFAULT_PORT).map_err(|e| e.to_string())?;
-        crate::jobs::ensure_ollama(&client).map_err(|_| format!("Ollama chưa chạy hoặc chưa có model {model}"))?;
-        let a = mr_ai::qa::ask(&note, &transcript, &question, &mut client).map_err(|e| e.to_string())?;
-        Ok(MeetingAnswer { answer: a.tra_loi, times: a.moc_thoi_gian })
+        crate::jobs::ensure_ollama(&client)
+            .map_err(|_| format!("Ollama chưa chạy hoặc chưa có model {model}"))?;
+        let a = mr_ai::qa::ask(&note, &transcript, &question, &mut client)
+            .map_err(|e| e.to_string())?;
+        Ok(MeetingAnswer {
+            answer: a.tra_loi,
+            times: a.moc_thoi_gian,
+        })
     })
     .await
 }
@@ -420,15 +527,24 @@ mod tests {
         assert_eq!(safe_file_name("Họp: sprint/49 #1?"), "Họp sprint 49 1");
         assert_eq!(safe_file_name(" .. "), "Cuộc họp");
         assert_eq!(safe_file_name(&"a".repeat(300)).chars().count(), 100);
+        assert_eq!(safe_file_name("con"), "Cuộc họp con");
+        assert_eq!(safe_file_name("LPT1.txt"), "Cuộc họp LPT1.txt");
+        assert_eq!(safe_file_name("Console"), "Console");
     }
 
     #[test]
     fn export_refuses_to_overwrite_unless_asked() {
         let dir = tempfile::tempdir().unwrap();
         write_export(dir.path(), "a.md", "1", false).unwrap();
-        assert_eq!(write_export(dir.path(), "a.md", "2", false).unwrap_err(), "EXISTS");
+        assert_eq!(
+            write_export(dir.path(), "a.md", "2", false).unwrap_err(),
+            "EXISTS"
+        );
         write_export(dir.path(), "a.md", "3", true).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.md")).unwrap(), "3");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            "3"
+        );
     }
 
     #[test]
@@ -439,7 +555,15 @@ mod tests {
         }))
         .unwrap();
         let md = obsidian_markdown(&meta, "# A\n");
-        assert!(md.starts_with("---\ntitle: \"A \\\"b\\\"\\n---\"\ndate: 2026-12-05\ntime: \"14:30\"\n"), "{md}");
-        assert!(md.contains("source: \"Zoom\"\n") && md.ends_with("---\n\n# A\n"), "{md}");
+        assert!(
+            md.starts_with(
+                "---\ntitle: \"A \\\"b\\\"\\n---\"\ndate: 2026-12-05\ntime: \"14:30\"\n"
+            ),
+            "{md}"
+        );
+        assert!(
+            md.contains("source: \"Zoom\"\n") && md.ends_with("---\n\n# A\n"),
+            "{md}"
+        );
     }
 }

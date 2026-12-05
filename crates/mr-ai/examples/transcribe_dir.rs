@@ -11,7 +11,10 @@ use mr_ai::whisper::{SileroVad, WhisperOptions, WhisperTranscriber};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let dir = PathBuf::from(args.next().ok_or("usage: transcribe_dir <meeting_dir> [models_dir]")?);
+    let dir = PathBuf::from(
+        args.next()
+            .ok_or("usage: transcribe_dir <meeting_dir> [models_dir]")?,
+    );
     let models = args.next().map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(std::env::var("HOME").unwrap_or_default())
             .join("Library/Application Support/vn.local.meetingrecorder/models")
@@ -24,15 +27,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let t0 = Instant::now();
     let mut vad = SileroVad::load(&locate(&models, &SILERO_VAD)?)?;
-    let mut whisper = WhisperTranscriber::load(&locate(&models, &WHISPER_TURBO_Q5)?, WhisperOptions::default())?;
+    let mut whisper = WhisperTranscriber::load(
+        &locate(&models, &WHISPER_TURBO_Q5)?,
+        WhisperOptions::default(),
+    )?;
     eprintln!("models loaded in {:.1}s", t0.elapsed().as_secs_f32());
 
     let t1 = Instant::now();
-    let out = transcribe_meeting(&dir, offset, &mut whisper, &mut vad, &mut |d, n| eprintln!("chunk {d}/{n}"))?;
+    let out = transcribe_meeting(&dir, offset, &mut whisper, &mut vad, &mut |d, n| {
+        eprintln!("chunk {d}/{n}")
+    })?;
     let secs = t1.elapsed().as_secs_f32();
     eprintln!(
         "transcribed {:.1}s of audio in {:.1}s ({:.1}x realtime), {} segments, offset {offset} ms",
-        out.duration_ms as f32 / 1000.0, secs, out.duration_ms as f32 / 1000.0 / secs.max(0.01), out.segments.len()
+        out.duration_ms as f32 / 1000.0,
+        secs,
+        out.duration_ms as f32 / 1000.0 / secs.max(0.01),
+        out.segments.len()
     );
     print!("{}", std::fs::read_to_string(dir.join("transcript.txt"))?);
     Ok(())

@@ -5,8 +5,8 @@ use std::path::Path;
 use mr_core::clock::Millis;
 use mr_core::transcript::RawSegment;
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadContext,
-    WhisperVadContextParams, WhisperVadParams,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+    WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
 use crate::{AiError, Result, Transcriber, VoiceDetector};
@@ -30,8 +30,15 @@ pub const MAX_GLOSSARY_CHARS: usize = 400;
 
 impl Default for WhisperOptions {
     fn default() -> Self {
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        Self { language: Some("vi".into()), initial_prompt: String::new(), threads: cores.min(8) as i32, beam_size: 5 }
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        Self {
+            language: Some("vi".into()),
+            initial_prompt: String::new(),
+            threads: cores.min(8) as i32,
+            beam_size: 5,
+        }
     }
 }
 
@@ -47,16 +54,26 @@ impl WhisperTranscriber {
     pub fn load(model: &Path, options: WhisperOptions) -> Result<Self> {
         let mut params = WhisperContextParameters::default();
         params.use_gpu(true).flash_attn(true);
-        let ctx = WhisperContext::new_with_params(model, params).map_err(|e| AiError::Whisper(e.to_string()))?;
-        let state = ctx.create_state().map_err(|e| AiError::Whisper(e.to_string()))?;
-        Ok(Self { state, _ctx: ctx, options })
+        let ctx = WhisperContext::new_with_params(model, params)
+            .map_err(|e| AiError::Whisper(e.to_string()))?;
+        let state = ctx
+            .create_state()
+            .map_err(|e| AiError::Whisper(e.to_string()))?;
+        Ok(Self {
+            state,
+            _ctx: ctx,
+            options,
+        })
     }
 }
 
 impl Transcriber for WhisperTranscriber {
     fn transcribe(&mut self, pcm_16k: &[f32], context: &str) -> Result<Vec<RawSegment>> {
         let strategy = if self.options.beam_size > 1 {
-            SamplingStrategy::BeamSearch { beam_size: self.options.beam_size, patience: -1.0 }
+            SamplingStrategy::BeamSearch {
+                beam_size: self.options.beam_size,
+                patience: -1.0,
+            }
         } else {
             SamplingStrategy::Greedy { best_of: 1 }
         };
@@ -74,15 +91,23 @@ impl Transcriber for WhisperTranscriber {
         if !prompt.is_empty() {
             params.set_initial_prompt(&prompt);
         }
-        self.state.full(params, pcm_16k).map_err(|e| AiError::Whisper(e.to_string()))?;
+        self.state
+            .full(params, pcm_16k)
+            .map_err(|e| AiError::Whisper(e.to_string()))?;
 
         let mut out = Vec::new();
         for segment in self.state.as_iter() {
-            let text = segment.to_str_lossy().map_err(|e| AiError::Whisper(e.to_string()))?;
+            let text = segment
+                .to_str_lossy()
+                .map_err(|e| AiError::Whisper(e.to_string()))?;
             // whisper timestamps are centiseconds
             let start = centis_to_ms(segment.start_timestamp());
             let end = centis_to_ms(segment.end_timestamp()).max(start);
-            out.push(RawSegment { start_ms: start, end_ms: end, text: text.trim().to_owned() });
+            out.push(RawSegment {
+                start_ms: start,
+                end_ms: end,
+                text: text.trim().to_owned(),
+            });
         }
         Ok(out)
     }
@@ -95,7 +120,9 @@ pub struct SileroVad {
 
 impl SileroVad {
     pub fn load(model: &Path) -> Result<Self> {
-        let path = model.to_str().ok_or_else(|| AiError::Vad("model path is not UTF-8".into()))?;
+        let path = model
+            .to_str()
+            .ok_or_else(|| AiError::Vad("model path is not UTF-8".into()))?;
         let mut params = WhisperVadContextParams::new();
         params.set_n_threads(4);
         let ctx = WhisperVadContext::new(path, params).map_err(|e| AiError::Vad(e.to_string()))?;
@@ -120,7 +147,9 @@ impl VoiceDetector for SileroVad {
         let total_ms = (pcm_16k.len() / crate::SAMPLES_PER_MS) as Millis;
         let mut out: Vec<(Millis, Millis)> = Vec::new();
         for i in 0..segments.num_segments() {
-            let Some(s) = segments.get_segment(i) else { continue };
+            let Some(s) = segments.get_segment(i) else {
+                continue;
+            };
             // VAD timestamps are centiseconds (f32)
             let start = ((s.start.max(0.0)) * 10.0).round() as Millis;
             let end = ((s.end.max(0.0)) * 10.0).round() as Millis;
@@ -160,7 +189,10 @@ mod tests {
         assert_eq!(build_prompt("", ""), "");
         assert_eq!(build_prompt("anh Minh,\n chị Lan", ""), "anh Minh, chị Lan");
         assert_eq!(build_prompt("", "vừa nói xong"), "vừa nói xong");
-        assert_eq!(build_prompt("Kubernetes", "deploy thứ sáu"), "Kubernetes. deploy thứ sáu");
+        assert_eq!(
+            build_prompt("Kubernetes", "deploy thứ sáu"),
+            "Kubernetes. deploy thứ sáu"
+        );
         let long = "từ ".repeat(500);
         assert!(build_prompt(&long, "").chars().count() <= MAX_GLOSSARY_CHARS);
     }

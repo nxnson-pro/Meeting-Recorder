@@ -60,7 +60,7 @@ public final class ProcessTapCapture {
         description.uuid = UUID()
         description.muteBehavior = .unmuted
         description.isPrivate = true
-        description.name = "Meeting Recorder tap"
+        description.name = "MeeRe tap"
         description.deviceUID = outputUID
 
         try check(AudioHardwareCreateProcessTap(description, &tapID), "AudioHardwareCreateProcessTap")
@@ -70,7 +70,7 @@ public final class ProcessTapCapture {
         try check(AudioObjectGetPropertyData(tapID, &addr, 0, nil, &size, &format), "Read tap format")
 
         let aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Meeting Recorder Aggregate",
+            kAudioAggregateDeviceNameKey: "MeeRe Aggregate",
             kAudioAggregateDeviceUIDKey: "mr-aggregate-\(UUID().uuidString)",
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -105,6 +105,8 @@ public final class ProcessTapCapture {
             if let proc = ioProcID {
                 AudioDeviceStop(aggregateID, proc)
                 AudioDeviceDestroyIOProcID(aggregateID, proc)
+                // wait for a callback already queued, so the handler never runs after stop()
+                queue.sync {}
                 ioProcID = nil
             }
             AudioHardwareDestroyAggregateDevice(aggregateID)

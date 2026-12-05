@@ -1,4 +1,4 @@
-# Cài Meeting Recorder trên Mac
+# Cài MeeRe trên Mac
 
 App ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet và cuộc gọi Zalo, tạo transcript và biên bản họp bằng AI **chạy hoàn toàn trên máy** (không gửi dữ liệu đi đâu).
 
@@ -14,15 +14,15 @@ App ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet và cuộc gọi Zal
 ## 2. Cài app
 
 1. Tải file `Meeting-Recorder_0.1.0_arm64.dmg` (mục **Releases** của repo, hoặc file được gửi cho bạn).
-2. Mở file `.dmg`, kéo **Meeting Recorder** vào thư mục **Applications**.
+2. Mở file `.dmg`, kéo **MeeRe** vào thư mục **Applications**.
 3. App chưa được Apple công chứng (notarize) nên macOS sẽ chặn lần mở đầu. Mở **Terminal** (Cmd + Space, gõ `Terminal`) và chạy:
 
    ```bash
-   xattr -dr com.apple.quarantine "/Applications/Meeting Recorder.app"
+   xattr -dr com.apple.quarantine "/Applications/MeeRe.app"
    ```
 
    Hoặc không dùng Terminal: mở app một lần (sẽ bị chặn) → **System Settings → Privacy & Security** → kéo xuống, bấm **Open Anyway** → nhập mật khẩu máy.
-4. Mở **Meeting Recorder** từ Applications. App không có cửa sổ chính mà nằm trên **thanh menu** (góc trên bên phải màn hình).
+4. Mở **MeeRe** từ Applications. App không có cửa sổ chính mà nằm trên **thanh menu** (góc trên bên phải màn hình).
 
 ## 3. Cài AI tóm tắt (Ollama) — làm một lần
 
@@ -38,7 +38,7 @@ Bấm biểu tượng app trên thanh menu → **Lịch sử cuộc họp…** �
 Trong tab **AI & cài đặt** nên làm thêm:
 
 - **Từ điển**: nhập tên đồng nghiệp, tên dự án, thuật ngữ hay dùng (cách nhau bằng dấu phẩy) để transcript chính xác hơn → **Lưu từ điển**.
-- Bật **Mở Meeting Recorder khi đăng nhập** để app luôn sẵn sàng phát hiện cuộc họp.
+- Bật **Mở MeeRe khi đăng nhập** để app luôn sẵn sàng phát hiện cuộc họp.
 
 ## 5. Cấp quyền (lần ghi âm đầu tiên)
 
@@ -47,7 +47,7 @@ Lần đầu ghi âm, macOS sẽ hỏi hai quyền — chọn **Allow** cả hai
 - **Microphone** — ghi giọng của bạn.
 - **System Audio Recording** — ghi tiếng người khác trong cuộc gọi (chỉ tiếng của app họp, không ghi nhạc hay âm thanh khác).
 
-Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Microphone** và **Screen & System Audio Recording** → bật cho Meeting Recorder.
+Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Microphone** và **Screen & System Audio Recording** → bật cho MeeRe.
 
 > Mỗi lần cài bản cập nhật, macOS có thể hỏi lại các quyền này (do app chưa ký bằng chứng chỉ Developer ID). Cứ chọn Allow lại.
 
@@ -61,20 +61,21 @@ Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Micro
 - **Thông tin**: đổi tên cuộc họp, đặt tên thật cho “Tôi”/“Người khác”, chọn loại cuộc họp (standup, 1-1, review yêu cầu, gặp khách hàng) rồi **Tạo lại ghi chú** để có biên bản theo mẫu.
 - **Xuất**: sao chép Markdown, sao chép việc cần làm dạng checklist, lưu vào thư mục Obsidian (chọn thư mục trong *AI & cài đặt*), xuất Word, in / lưu PDF.
 - **Hỏi AI**: hỏi về nội dung cuộc họp (chạy trên máy), câu trả lời kèm mốc thời gian để nghe lại.
+- **Nơi lưu**: *AI & cài đặt → Lưu trữ → Đổi thư mục lưu…* để lưu cuộc họp ở thư mục khác (ví dụ ổ ngoài); các cuộc họp cũ được chuyển theo.
 - **Tuần**: tổng hợp quyết định, việc cần làm, câu hỏi mở của các cuộc họp trong tuần.
 - **Hãy báo cho người tham gia trước khi ghi âm.**
 
 ## 7. Gỡ cài đặt
 
-1. Thoát app (thanh menu → **Thoát Meeting Recorder**), xoá `Meeting Recorder` trong Applications.
-2. Dữ liệu (bản ghi, model) nằm ở `~/Library/Application Support/vn.local.meetingrecorder` — xoá thư mục này nếu không cần giữ.
+1. Thoát app (thanh menu → **Thoát MeeRe**), xoá `MeeRe` trong Applications.
+2. Dữ liệu (bản ghi, model) nằm ở `~/Library/Application Support/vn.local.meetingrecorder` (và thư mục lưu bạn đã chọn, nếu có đổi) — xoá nếu không cần giữ.
 3. Gỡ model AI tóm tắt: trước khi xoá app, vào **AI & cài đặt** → bấm **Xoá** ở model đã tải.
 
 ## Gặp lỗi?
 
 | Hiện tượng | Cách xử lý |
 |---|---|
-| "Meeting Recorder is damaged and can't be opened" | Chạy lệnh `xattr` ở bước 2.3 |
+| "MeeRe is damaged and can't be opened" | Chạy lệnh `xattr` ở bước 2.3 |
 | Transcript chỉ có giọng mình, không có người khác | Kiểm tra quyền **System Audio Recording** (bước 5) |
 | Báo "Ollama chưa chạy hoặc chưa có model" | Làm lại bước 3, rồi bấm **Thử lại** trong Lịch sử cuộc họp |
 | Không thấy hỏi ghi âm khi họp Zoom/Meet/Zalo | Kiểm tra app đó được tích trong **AI & cài đặt → Phát hiện cuộc họp**; Google Meet cần trình duyệt đang dùng micro |

@@ -6,17 +6,17 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local};
+use mr_ai::correct::correct_meeting;
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
 use mr_ai::ollama::{ChatModel, OllamaClient, DEFAULT_PORT};
-use mr_ai::correct::correct_meeting;
-use mr_ai::summary::summarize_meeting;
 use mr_ai::pipeline::transcribe_meeting;
+use mr_ai::summary::summarize_meeting;
 use mr_ai::whisper::{SileroVad, WhisperOptions, WhisperTranscriber};
-use mr_core::template::SummaryOptions;
 use mr_core::job::{next_stage_on_resume, JobStatus, MeetingMeta, Stage};
 use mr_core::mapreduce::MapResult;
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use mr_core::note::MeetingNote;
+use mr_core::template::SummaryOptions;
 use tauri::{AppHandle, Manager};
 
 use crate::settings::SettingsStore;
@@ -45,13 +45,28 @@ impl JobQueue {
             .name("jobs".into())
             .spawn(move || {
                 for id in rx {
-                    set_busy(&worker_busy, Some(id.as_str().to_owned()));
+                    // the meetings folder is being moved: hold the job (the app restarts and
+                    // queues it again from the new folder). Busy is set before the flag is
+                    // checked again, so the move either sees this job or the job sees the flag.
+                    loop {
+                        while crate::storage::is_relocating() {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        }
+                        set_busy(&worker_busy, Some(id.as_str().to_owned()));
+                        if !crate::storage::is_relocating() {
+                            break;
+                        }
+                        set_busy(&worker_busy, None);
+                    }
                     process(&app, &meetings_root, &models_dir, &id);
                     set_busy(&worker_busy, None);
                 }
             })
             .expect("failed to spawn job thread");
-        Self { tx: Mutex::new(tx), busy }
+        Self {
+            tx: Mutex::new(tx),
+            busy,
+        }
     }
 
     /// Id of the meeting being processed, if any.
@@ -74,7 +89,9 @@ fn set_busy(busy: &Mutex<Option<String>>, value: Option<String>) {
 
 /// Meetings whose meta.json says there is work left (only folder names that are valid ids).
 fn pending_meetings(root: &Path) -> Vec<MeetingId> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
     let mut ids: Vec<MeetingId> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
@@ -99,7 +116,9 @@ fn wait_while_recording(app: &AppHandle) {
 }
 
 fn process(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId) {
-    let Ok(mut meta) = read_meta(root, id) else { return };
+    let Ok(mut meta) = read_meta(root, id) else {
+        return;
+    };
     loop {
         let stage = next_stage_on_resume(&meta.status, meta.attempts);
         if matches!(stage, Some(Stage::Transcribing | Stage::Summarizing)) {
@@ -111,13 +130,21 @@ fn process(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId) {
                 if !transcribe(app, root, models, id, &mut meta) {
                     return;
                 }
-                ui::notify(app, "Đã tạo transcript", &format!("{} — mở thư mục bản ghi để xem.", meta.title));
+                ui::notify(
+                    app,
+                    "Đã tạo transcript",
+                    &format!("{} — mở thư mục bản ghi để xem.", meta.title),
+                );
             }
             Some(Stage::Summarizing) => {
                 if !summarize(app, root, id, &mut meta) {
                     return;
                 }
-                ui::notify(app, "Đã tạo ghi chú cuộc họp", &format!("{} — note.md đã sẵn sàng.", meta.title));
+                ui::notify(
+                    app,
+                    "Đã tạo ghi chú cuộc họp",
+                    &format!("{} — note.md đã sẵn sàng.", meta.title),
+                );
             }
             None => return,
         }
@@ -136,38 +163,65 @@ fn finalize_recording(root: &Path, id: &MeetingId, meta: &mut MeetingMeta) {
             if let Err(e) = mr_audio::repair_wav_header(&path) {
                 eprintln!("repair {}: {e}", path.display());
             }
-            last_modified = last_modified.max(std::fs::metadata(&path).and_then(|m| m.modified()).ok());
+            last_modified =
+                last_modified.max(std::fs::metadata(&path).and_then(|m| m.modified()).ok());
         }
     }
     if meta.ended_at.is_none() {
-        meta.ended_at = Some(last_modified.map(DateTime::<Local>::from).unwrap_or_else(Local::now).fixed_offset());
+        meta.ended_at = Some(
+            last_modified
+                .map(DateTime::<Local>::from)
+                .unwrap_or_else(Local::now)
+                .fixed_offset(),
+        );
     }
     meta.status = JobStatus::Recorded;
 }
 
 /// Returns true on success. On failure meta.json is marked Failed (retryable).
-fn transcribe(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId, meta: &mut MeetingMeta) -> bool {
+fn transcribe(
+    app: &AppHandle,
+    root: &Path,
+    models: &Path,
+    id: &MeetingId,
+    meta: &mut MeetingMeta,
+) -> bool {
     meta.attempts += 1;
-    meta.status = JobStatus::Transcribing { done_chunks: 0, total_chunks: 0 };
+    meta.status = JobStatus::Transcribing {
+        done_chunks: 0,
+        total_chunks: 0,
+    };
     let _ = write_meta(root, id, meta);
 
     let dir = root.join(id.as_str());
     let result = (|| -> mr_ai::Result<()> {
         let mut vad = SileroVad::load(&locate(models, &SILERO_VAD)?)?;
         let settings = app.state::<SettingsStore>().get();
-        let options = WhisperOptions { initial_prompt: settings.glossary, ..WhisperOptions::default() };
+        let options = WhisperOptions {
+            initial_prompt: settings.glossary,
+            ..WhisperOptions::default()
+        };
         let mut whisper = WhisperTranscriber::load(&locate(models, &WHISPER_TURBO_Q5)?, options)?;
         let mut last_written = 0;
         let progress_meta = meta.clone();
-        transcribe_meeting(&dir, meta.sync_offset_ms, &mut whisper, &mut vad, &mut |done, total| {
-            // persist progress every few chunks so the UI (phase 6) and crash-resume can see it
-            if done == 0 || done == total || done >= last_written + 5 {
-                last_written = done;
-                let mut m = progress_meta.clone();
-                m.status = JobStatus::Transcribing { done_chunks: done, total_chunks: total };
-                let _ = write_meta(root, id, &m);
-            }
-        })?;
+        transcribe_meeting(
+            &dir,
+            meta.sync_offset_ms,
+            &mut whisper,
+            &mut vad,
+            &mut |done, total| {
+                // persist progress every few chunks so the UI (phase 6) and crash-resume can see it
+                if done == 0 || done == total || done >= last_written + 5 {
+                    last_written = done;
+                    let mut m = progress_meta.clone();
+                    m.status = JobStatus::Transcribing {
+                        done_chunks: done,
+                        total_chunks: total,
+                    };
+                    let _ = write_meta(root, id, &m);
+                }
+            },
+        )?;
         Ok(())
         // whisper + VAD dropped here: memory freed before any LLM step
     })();
@@ -180,18 +234,29 @@ fn transcribe(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId, meta:
             true
         }
         Err(e) => {
-            let missing_model = matches!(e, mr_ai::AiError::ModelMissing(_) | mr_ai::AiError::ModelChecksum(_));
+            let missing_model = matches!(
+                e,
+                mr_ai::AiError::ModelMissing(_) | mr_ai::AiError::ModelChecksum(_)
+            );
             eprintln!("transcription failed for {}: {e}", id.as_str());
             meta.status = JobStatus::Failed {
                 stage: Stage::Transcribing,
-                message: if missing_model { "thiếu model whisper".into() } else { "lỗi khi nhận dạng giọng nói".into() },
+                message: if missing_model {
+                    "thiếu model whisper".into()
+                } else {
+                    "lỗi khi nhận dạng giọng nói".into()
+                },
                 retryable: true,
             };
             let _ = write_meta(root, id, meta);
             ui::notify(
                 app,
                 "Không tạo được transcript",
-                if missing_model { "Chưa có model whisper trong thư mục models." } else { "Bản ghi vẫn được giữ nguyên; app sẽ thử lại khi khởi động." },
+                if missing_model {
+                    "Chưa có model whisper trong thư mục models."
+                } else {
+                    "Bản ghi vẫn được giữ nguyên; app sẽ thử lại khi khởi động."
+                },
             );
             false
         }
@@ -226,7 +291,10 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
             started_at: meta.started_at,
             duration_ms,
             summary: MapResult::default(),
-            options: SummaryOptions { meeting_type: meta.meeting_type, speakers: meta.speaker_names.clone() },
+            options: SummaryOptions {
+                meeting_type: meta.meeting_type,
+                speakers: meta.speaker_names.clone(),
+            },
         };
         summarize_meeting(&dir, note, &mut client, &mut |_, _| {})?;
         Ok(client.model_name().to_owned())
@@ -254,7 +322,11 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
                     "Transcript vẫn được giữ nguyên; app sẽ thử lại khi khởi động.".to_owned(),
                 ),
             };
-            meta.status = JobStatus::Failed { stage: Stage::Summarizing, message, retryable: true };
+            meta.status = JobStatus::Failed {
+                stage: Stage::Summarizing,
+                message,
+                retryable: true,
+            };
             let _ = write_meta(root, id, meta);
             ui::notify(app, "Không tạo được ghi chú", &body);
             false
@@ -279,11 +351,14 @@ pub fn start_ollama_server(client: &OllamaClient) -> bool {
     if client.server_up() {
         return true;
     }
-    let mut candidates: Vec<PathBuf> =
-        ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"]
-            .iter()
-            .map(PathBuf::from)
-            .collect();
+    let mut candidates: Vec<PathBuf> = [
+        "/opt/homebrew/bin/ollama",
+        "/usr/local/bin/ollama",
+        "/Applications/Ollama.app/Contents/Resources/ollama",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         candidates.insert(0, PathBuf::from(local).join(r"Programs\Ollama\ollama.exe"));
     }
@@ -321,11 +396,20 @@ pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process:
 /// Re-queues meetings that failed at `stage` (e.g. transcription without a model, after the
 /// model has been downloaded). Returns how many were queued.
 pub fn retry_failed(app: &AppHandle, root: &Path, stage: Stage) -> usize {
-    let Some(jobs) = app.try_state::<JobQueue>() else { return 0 };
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let Some(jobs) = app.try_state::<JobQueue>() else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
     let mut queued = 0;
-    for id in entries.filter_map(|e| e.ok()).filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok()) {
-        let Ok(mut meta) = read_meta(root, &id) else { continue };
+    for id in entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok())
+    {
+        let Ok(mut meta) = read_meta(root, &id) else {
+            continue;
+        };
         if !matches!(&meta.status, JobStatus::Failed { stage: s, .. } if *s == stage) {
             continue;
         }

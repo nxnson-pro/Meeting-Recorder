@@ -51,7 +51,10 @@ impl MicSource {
 
     /// Name of the current default input device (used to notice device switches).
     pub fn default_input_name() -> Option<String> {
-        cpal::default_host().default_input_device().as_ref().and_then(device_name)
+        cpal::default_host()
+            .default_input_device()
+            .as_ref()
+            .and_then(device_name)
     }
 
     /// Names of the available input devices.
@@ -70,7 +73,9 @@ impl MicSource {
         let host = cpal::default_host();
         if self.loopback {
             if !cfg!(target_os = "windows") {
-                return Err(AudioError::Device("output loopback is only supported on Windows".into()));
+                return Err(AudioError::Device(
+                    "output loopback is only supported on Windows".into(),
+                ));
             }
             return host
                 .default_output_device()

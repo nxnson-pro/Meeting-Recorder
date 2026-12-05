@@ -12,9 +12,14 @@ use mr_core::clock::Millis;
 use mr_core::dedup::{remove_echo, EchoConfig};
 use mr_core::hallucination::filter_hallucinations;
 use mr_core::srt::to_srt;
-use mr_core::transcript::{coalesce, merge, offset_segments, to_plain_text, CoalesceConfig, Segment, Speaker};
+use mr_core::transcript::{
+    coalesce, merge, offset_segments, to_plain_text, CoalesceConfig, Segment, Speaker,
+};
 
-use crate::{read_wav_16k_mono, tail_words, AiError, Result, Transcriber, VoiceDetector, CONTEXT_CHARS, SAMPLES_PER_MS};
+use crate::{
+    read_wav_16k_mono, tail_words, AiError, Result, Transcriber, VoiceDetector, CONTEXT_CHARS,
+    SAMPLES_PER_MS,
+};
 
 /// Progress: chunks done / total over both tracks (total known after VAD).
 pub type Progress<'a> = &'a mut dyn FnMut(u32, u32);
@@ -51,8 +56,14 @@ pub fn transcribe_tracks(
     let config = ChunkConfig::default();
     let present: Vec<&Track<'_>> = tracks.iter().filter(|t| t.path.exists()).collect();
     if present.is_empty() {
-        let path = tracks.first().map(|t| t.path.to_owned()).unwrap_or_default();
-        return Err(AiError::Audio { path, reason: "no audio track found".into() });
+        let path = tracks
+            .first()
+            .map(|t| t.path.to_owned())
+            .unwrap_or_default();
+        return Err(AiError::Audio {
+            path,
+            reason: "no audio track found".into(),
+        });
     }
     // Pass 1: VAD + chunk plan for every track (so total progress is known).
     let mut plans = Vec::new();
@@ -81,9 +92,14 @@ pub fn transcribe_tracks(
         for (i, chunk) in chunks.iter().enumerate() {
             let from = (chunk.start_ms as usize * SAMPLES_PER_MS).min(pcm.len());
             let to = (chunk.end_ms as usize * SAMPLES_PER_MS).min(pcm.len());
-            let raw = transcriber.transcribe(&pcm[from..to], tail_words(&previous, CONTEXT_CHARS))?;
+            let raw =
+                transcriber.transcribe(&pcm[from..to], tail_words(&previous, CONTEXT_CHARS))?;
             let raw = trim_overlap(raw, chunks, i);
-            previous = raw.iter().map(|s| s.text.trim()).collect::<Vec<_>>().join(" ");
+            previous = raw
+                .iter()
+                .map(|s| s.text.trim())
+                .collect::<Vec<_>>()
+                .join(" ");
             let placed = offset_segments(&raw, track.speaker, chunk.start_ms, track.offset_ms);
             match track.speaker {
                 Speaker::Me => mic.extend(placed),
@@ -98,7 +114,11 @@ pub fn transcribe_tracks(
     let segments = filter_hallucinations(segments);
     let segments = remove_echo(segments, &EchoConfig::default());
     let segments = coalesce(segments, &CoalesceConfig::default());
-    Ok(TranscriptOutput { segments, chunks_total, duration_ms })
+    Ok(TranscriptOutput {
+        segments,
+        chunks_total,
+        duration_ms,
+    })
 }
 
 /// Standard meeting folder: `mic.wav` (Tôi) + `system.wav` (Người khác, shifted by
@@ -113,8 +133,16 @@ pub fn transcribe_meeting(
     let mic = dir.join("mic.wav");
     let system = dir.join("system.wav");
     let tracks = [
-        Track { speaker: Speaker::Me, path: &mic, offset_ms: 0 },
-        Track { speaker: Speaker::Others, path: &system, offset_ms: sync_offset_ms },
+        Track {
+            speaker: Speaker::Me,
+            path: &mic,
+            offset_ms: 0,
+        },
+        Track {
+            speaker: Speaker::Others,
+            path: &system,
+            offset_ms: sync_offset_ms,
+        },
     ];
     let out = transcribe_tracks(&tracks, transcriber, vad, progress)?;
     // A fresh transcript replaces any earlier AI-corrected one and its raw backup.
@@ -127,7 +155,8 @@ pub fn transcribe_meeting(
 
 /// Writes transcript.json / .txt / .srt for `segments` (each atomically).
 pub fn write_transcript_files(dir: &Path, segments: &[Segment]) -> Result<()> {
-    let json = serde_json::to_string_pretty(segments).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let json =
+        serde_json::to_string_pretty(segments).map_err(|e| std::io::Error::other(e.to_string()))?;
     write_atomic(&dir.join("transcript.json"), &json)?;
     write_atomic(&dir.join("transcript.txt"), &to_plain_text(segments))?;
     write_atomic(&dir.join("transcript.srt"), &to_srt(segments))?;

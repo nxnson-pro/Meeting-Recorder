@@ -121,7 +121,11 @@ fn line(i: Option<usize>, s: &Segment) -> String {
     }
 }
 
-fn messages(segments: &[Segment], batch: &std::ops::Range<usize>, glossary: &str) -> Vec<ChatMessage> {
+fn messages(
+    segments: &[Segment],
+    batch: &std::ops::Range<usize>,
+    glossary: &str,
+) -> Vec<ChatMessage> {
     let before = &segments[batch.start.saturating_sub(CONTEXT_BEFORE)..batch.start];
     let after = &segments[batch.end..(batch.end + CONTEXT_AFTER).min(segments.len())];
     let mut body = String::new();
@@ -145,12 +149,22 @@ fn messages(segments: &[Segment], batch: &std::ops::Range<usize>, glossary: &str
         }
     }
     let glossary = glossary.split_whitespace().collect::<Vec<_>>().join(" ");
-    let glossary = if glossary.is_empty() { "(trống)".to_owned() } else { neutralize_tags(&glossary) };
+    let glossary = if glossary.is_empty() {
+        "(trống)".to_owned()
+    } else {
+        neutralize_tags(&glossary)
+    };
     vec![
-        ChatMessage { role: ChatRole::System, content: SYSTEM_PROMPT.to_owned() },
+        ChatMessage {
+            role: ChatRole::System,
+            content: SYSTEM_PROMPT.to_owned(),
+        },
         ChatMessage {
             role: ChatRole::User,
-            content: format!("TỪ ĐIỂN: {glossary}\n\n<transcript>\n{}</transcript>", neutralize_tags(&body)),
+            content: format!(
+                "TỪ ĐIỂN: {glossary}\n\n<transcript>\n{}</transcript>",
+                neutralize_tags(&body)
+            ),
         },
     ]
 }
@@ -158,7 +172,11 @@ fn messages(segments: &[Segment], batch: &std::ops::Range<usize>, glossary: &str
 /// Removes a speaker label or line number the model copied from the prompt.
 fn strip_echo(text: &str) -> &str {
     let mut t = text.trim();
-    if let Some(rest) = t.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(_, r)| r) {
+    if let Some(rest) = t
+        .strip_prefix('[')
+        .and_then(|r| r.split_once(']'))
+        .map(|(_, r)| r)
+    {
         t = rest.trim_start();
     }
     for label in [Speaker::Me.label(), Speaker::Others.label()] {
@@ -176,12 +194,20 @@ fn fold(word: &str) -> String {
     word.to_lowercase()
         .chars()
         .filter(|c| c.is_alphanumeric())
-        .map(|c| FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).unwrap_or(c))
+        .map(|c| {
+            FROM.chars()
+                .position(|f| f == c)
+                .and_then(|i| TO.chars().nth(i))
+                .unwrap_or(c)
+        })
         .collect()
 }
 
 fn folded_words(text: &str) -> Vec<String> {
-    text.split_whitespace().map(fold).filter(|w| !w.is_empty()).collect()
+    text.split_whitespace()
+        .map(fold)
+        .filter(|w| !w.is_empty())
+        .collect()
 }
 
 /// Accepts `fixed` as a correction of `original` only if it is a light edit: small edit
@@ -190,14 +216,20 @@ fn folded_words(text: &str) -> Vec<String> {
 pub fn acceptable(original: &str, fixed: &str, glossary: &str) -> bool {
     let o = original.trim();
     let f = fixed.trim();
-    let known: std::collections::HashSet<String> = folded_words(o).into_iter().chain(folded_words(glossary)).collect();
+    let known: std::collections::HashSet<String> = folded_words(o)
+        .into_iter()
+        .chain(folded_words(glossary))
+        .collect();
     let fixed_words: std::collections::HashSet<String> = folded_words(f).into_iter().collect();
     if fixed_words.iter().filter(|w| !known.contains(*w)).count() > 1 {
         return false;
     }
     // Spelled-out syllables ("ai ô ét") may merge into one term, but a real word of five
     // letters or more must survive (e.g. "production" dropped from "deploy production").
-    if folded_words(o).iter().any(|w| w.chars().count() >= 5 && !fixed_words.contains(w)) {
+    if folded_words(o)
+        .iter()
+        .any(|w| w.chars().count() >= 5 && !fixed_words.contains(w))
+    {
         return false;
     }
     if f.is_empty() || f.contains('\n') {
@@ -210,7 +242,10 @@ pub fn acceptable(original: &str, fixed: &str, glossary: &str) -> bool {
     let (wo, wf) = (o.split_whitespace().count(), f.split_whitespace().count());
     // spelled-out terms collapse ("ai ô ét" → "iOS"), so allow a few words of difference
     let max_word_delta = 3.max(wo / 3);
-    distance <= max_distance && lf * 10 >= lo * 6 && lf * 10 <= lo * 15 + 60 && wo.abs_diff(wf) <= max_word_delta
+    distance <= max_distance
+        && lf * 10 >= lo * 6
+        && lf * 10 <= lo * 15 + 60
+        && wo.abs_diff(wf) <= max_word_delta
 }
 
 /// Proofreads `segments`; returns the corrected copy (same length, same order).
@@ -221,7 +256,10 @@ pub fn correct_segments(
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Vec<Segment>, CorrectionStats)> {
     let mut out = segments.to_vec();
-    let mut stats = CorrectionStats { lines: segments.len(), ..Default::default() };
+    let mut stats = CorrectionStats {
+        lines: segments.len(),
+        ..Default::default()
+    };
     let batches = batches(segments);
     let total = batches.len() as u32;
     progress(0, total);
@@ -229,7 +267,9 @@ pub fn correct_segments(
     for (n, batch) in batches.iter().enumerate() {
         let msgs = messages(segments, batch, glossary);
         let parsed = match model.chat(&msgs, &schema, false) {
-            Ok(raw) if raw.len() <= mr_core::mapreduce::MAX_LLM_OUTPUT_BYTES => serde_json::from_str::<Output>(&raw).ok(),
+            Ok(raw) if raw.len() <= mr_core::mapreduce::MAX_LLM_OUTPUT_BYTES => {
+                serde_json::from_str::<Output>(&raw).ok()
+            }
             Ok(_) => None,
             // The server is gone: nothing else will work either.
             Err(e @ AiError::LlmUnavailable(_)) => return Err(e),
@@ -270,7 +310,10 @@ pub fn correct_meeting(
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<CorrectionStats> {
     if dir.join(RAW_JSON).exists() {
-        return Ok(CorrectionStats { skipped: true, ..Default::default() });
+        return Ok(CorrectionStats {
+            skipped: true,
+            ..Default::default()
+        });
     }
     let json = fs::read_to_string(dir.join("transcript.json"))?;
     let segments: Vec<Segment> =
@@ -296,7 +339,12 @@ mod tests {
         prompts: Vec<String>,
     }
     impl ChatModel for Scripted {
-        fn chat(&mut self, messages: &[ChatMessage], _schema: &Value, _last: bool) -> Result<String> {
+        fn chat(
+            &mut self,
+            messages: &[ChatMessage],
+            _schema: &Value,
+            _last: bool,
+        ) -> Result<String> {
             self.prompts.push(messages[1].content.clone());
             if self.outputs.is_empty() {
                 return Err(AiError::Llm("no output".into()));
@@ -309,29 +357,74 @@ mod tests {
     }
 
     fn seg(i: u64, text: &str) -> Segment {
-        Segment { speaker: if i.is_multiple_of(2) { Speaker::Me } else { Speaker::Others }, start_ms: i * 1000, end_ms: i * 1000 + 900, text: text.into() }
+        Segment {
+            speaker: if i.is_multiple_of(2) {
+                Speaker::Me
+            } else {
+                Speaker::Others
+            },
+            start_ms: i * 1000,
+            end_ms: i * 1000 + 900,
+            text: text.into(),
+        }
     }
 
     #[test]
     fn guard_accepts_light_fixes_and_rejects_rewrites() {
-        assert!(acceptable("chung ta se deploy vao thu sau", "Chúng ta sẽ deploy vào thứ sáu.", ""));
-        assert!(acceptable("anh min fix bug login", "Anh Minh fix bug login.", ""));
+        assert!(acceptable(
+            "chung ta se deploy vao thu sau",
+            "Chúng ta sẽ deploy vào thứ sáu.",
+            ""
+        ));
+        assert!(acceptable(
+            "anh min fix bug login",
+            "Anh Minh fix bug login.",
+            ""
+        ));
         assert!(acceptable("ok", "OK.", ""));
-        assert!(!acceptable("chúng ta sẽ deploy vào thứ sáu", "Nhóm thống nhất triển khai phiên bản mới vào cuối tuần này sau khi QA xong.", ""));
-        assert!(!acceptable("cảm ơn mọi người đã tham gia buổi họp hôm nay", "Cảm ơn.", ""));
+        assert!(!acceptable(
+            "chúng ta sẽ deploy vào thứ sáu",
+            "Nhóm thống nhất triển khai phiên bản mới vào cuối tuần này sau khi QA xong.",
+            ""
+        ));
+        assert!(!acceptable(
+            "cảm ơn mọi người đã tham gia buổi họp hôm nay",
+            "Cảm ơn.",
+            ""
+        ));
         assert!(!acceptable("một dòng", "", ""));
         assert!(!acceptable("một dòng", "hai\ndòng", ""));
         // a misheard word replaced by a guess
-        assert!(!acceptable("cần hỏi về budget cho cu bơ nét", "Cần hỏi về budget cho dự án.", ""));
+        assert!(!acceptable(
+            "cần hỏi về budget cho cu bơ nét",
+            "Cần hỏi về budget cho dự án.",
+            ""
+        ));
         // ...but a glossary term that sounds the same is fine
-        assert!(acceptable("budget cho cu bơ nét", "budget cho Kubernetes", "Kubernetes, QA"));
-        assert!(acceptable("bug trên ai ô ét do tô ken", "Bug trên iOS do token.", "iOS, token"));
+        assert!(acceptable(
+            "budget cho cu bơ nét",
+            "budget cho Kubernetes",
+            "Kubernetes, QA"
+        ));
+        assert!(acceptable(
+            "bug trên ai ô ét do tô ken",
+            "Bug trên iOS do token.",
+            "iOS, token"
+        ));
     }
 
     #[test]
     fn dropping_a_real_word_is_rejected() {
-        assert!(!acceptable("mình đi ploi production sáng thứ sáu", "Mình deploy sáng thứ sáu.", "deploy"));
-        assert!(acceptable("mình đi ploi production sáng thứ sáu", "Mình đi deploy production sáng thứ sáu.", "deploy"));
+        assert!(!acceptable(
+            "mình đi ploi production sáng thứ sáu",
+            "Mình deploy sáng thứ sáu.",
+            "deploy"
+        ));
+        assert!(acceptable(
+            "mình đi ploi production sáng thứ sáu",
+            "Mình đi deploy production sáng thứ sáu.",
+            "deploy"
+        ));
     }
 
     #[test]
@@ -343,7 +436,11 @@ mod tests {
 
     #[test]
     fn corrects_in_place_and_ignores_context_and_bad_indices() {
-        let segs = vec![seg(0, "xin chao moi nguoi"), seg(1, "hom nay ban ve kubernetes"), seg(2, "ok")];
+        let segs = vec![
+            seg(0, "xin chao moi nguoi"),
+            seg(1, "hom nay ban ve kubernetes"),
+            seg(2, "ok"),
+        ];
         let mut m = Scripted {
             outputs: vec![Ok(r#"{"lines":[
                 {"i":0,"text":"Xin chào mọi người."},
@@ -357,8 +454,20 @@ mod tests {
         assert_eq!(out[0].text, "Xin chào mọi người.");
         assert_eq!(out[1].text, "Hôm nay bàn về Kubernetes.");
         assert_eq!(out[2].text, "ok");
-        assert_eq!((out[1].start_ms, out[1].speaker), (segs[1].start_ms, segs[1].speaker));
-        assert_eq!(stats, CorrectionStats { lines: 3, changed: 2, rejected: 1, failed_batches: 0, skipped: false });
+        assert_eq!(
+            (out[1].start_ms, out[1].speaker),
+            (segs[1].start_ms, segs[1].speaker)
+        );
+        assert_eq!(
+            stats,
+            CorrectionStats {
+                lines: 3,
+                changed: 2,
+                rejected: 1,
+                failed_batches: 0,
+                skipped: false
+            }
+        );
         assert!(m.prompts[0].contains("TỪ ĐIỂN: Kubernetes"));
         assert!(m.prompts[0].contains("[1] Người khác: hom nay ban ve kubernetes"));
     }
@@ -366,18 +475,29 @@ mod tests {
     #[test]
     fn bad_batch_keeps_originals_and_unavailable_server_is_an_error() {
         let segs = vec![seg(0, "mot"), seg(1, "hai")];
-        let mut m = Scripted { outputs: vec![Ok("xin lỗi, tôi không làm được".into())], prompts: vec![] };
+        let mut m = Scripted {
+            outputs: vec![Ok("xin lỗi, tôi không làm được".into())],
+            prompts: vec![],
+        };
         let (out, stats) = correct_segments(&segs, "", &mut m, &mut |_, _| {}).unwrap();
         assert_eq!(out, segs);
         assert_eq!(stats.failed_batches, 1);
 
-        let mut m = Scripted { outputs: vec![Err(AiError::LlmUnavailable("down".into()))], prompts: vec![] };
-        assert!(matches!(correct_segments(&segs, "", &mut m, &mut |_, _| {}), Err(AiError::LlmUnavailable(_))));
+        let mut m = Scripted {
+            outputs: vec![Err(AiError::LlmUnavailable("down".into()))],
+            prompts: vec![],
+        };
+        assert!(matches!(
+            correct_segments(&segs, "", &mut m, &mut |_, _| {}),
+            Err(AiError::LlmUnavailable(_))
+        ));
     }
 
     #[test]
     fn long_transcripts_are_batched_with_context_lines() {
-        let segs: Vec<Segment> = (0..200).map(|i| seg(i, &"lời nói khá dài trong cuộc họp ".repeat(3))).collect();
+        let segs: Vec<Segment> = (0..200)
+            .map(|i| seg(i, &"lời nói khá dài trong cuộc họp ".repeat(3)))
+            .collect();
         let b = batches(&segs);
         assert!(b.len() > 1);
         assert_eq!(b.first().unwrap().start, 0);
@@ -393,11 +513,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let segs = vec![seg(0, "xin chao")];
         write_transcript_files(dir.path(), &segs).unwrap();
-        let mut m = Scripted { outputs: vec![Ok(r#"{"lines":[{"i":0,"text":"Xin chào."}]}"#.into())], prompts: vec![] };
+        let mut m = Scripted {
+            outputs: vec![Ok(r#"{"lines":[{"i":0,"text":"Xin chào."}]}"#.into())],
+            prompts: vec![],
+        };
         let stats = correct_meeting(dir.path(), "", &mut m, &mut |_, _| {}).unwrap();
         assert_eq!(stats.changed, 1);
-        assert!(fs::read_to_string(dir.path().join("transcript.txt")).unwrap().contains("Xin chào."));
-        assert!(fs::read_to_string(dir.path().join(RAW_TXT)).unwrap().contains("xin chao"));
+        assert!(fs::read_to_string(dir.path().join("transcript.txt"))
+            .unwrap()
+            .contains("Xin chào."));
+        assert!(fs::read_to_string(dir.path().join(RAW_TXT))
+            .unwrap()
+            .contains("xin chao"));
         // second run: already corrected, no LLM call
         let again = correct_meeting(dir.path(), "", &mut m, &mut |_, _| {}).unwrap();
         assert!(again.skipped);

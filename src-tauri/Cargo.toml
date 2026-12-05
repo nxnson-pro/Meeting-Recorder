@@ -1,6 +1,6 @@
 [package]
 name = "meeting-recorder"
-description = "Meeting Recorder menu-bar app (Tauri 2 shell)."
+description = "MeeRe menu-bar app (Tauri 2 shell)."
 edition.workspace = true
 version.workspace = true
 license.workspace = true

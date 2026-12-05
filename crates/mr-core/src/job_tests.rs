@@ -182,8 +182,14 @@ fn resume_stops_after_max_attempts() {
 #[test]
 fn old_meta_gets_default_template_and_names_are_validated() {
     let mut m = meta(JobStatus::Done);
-    let json = m.to_json().unwrap().replace("\"meeting_type\": \"general\",", "");
-    assert_eq!(MeetingMeta::from_json(&json).unwrap().meeting_type, crate::template::MeetingType::General);
+    let json = m
+        .to_json()
+        .unwrap()
+        .replace("\"meeting_type\": \"general\",", "");
+    assert_eq!(
+        MeetingMeta::from_json(&json).unwrap().meeting_type,
+        crate::template::MeetingType::General
+    );
     m.speaker_names.me = "Sơn".into();
     assert!(m.validate(MODELS).is_ok());
     m.speaker_names.others = "A: [b]".into();

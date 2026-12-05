@@ -6,7 +6,12 @@ use std::path::PathBuf;
 /// Writes `secs` of 16 kHz mono audio: loud (0.5) inside `voiced` ms ranges, silent elsewhere.
 fn wav(dir: &Path, name: &str, secs: u32, voiced: &[(u32, u32)]) -> PathBuf {
     let path = dir.join(name);
-    let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
     let mut w = hound::WavWriter::create(&path, spec).unwrap();
     for i in 0..secs * 16_000 {
         let ms = i / 16;
@@ -51,7 +56,12 @@ struct ScriptedTranscriber {
 }
 impl ScriptedTranscriber {
     fn new(texts: &[&'static str]) -> Self {
-        Self { texts: texts.to_vec(), calls: 0, slice_lens_ms: Vec::new(), contexts: Vec::new() }
+        Self {
+            texts: texts.to_vec(),
+            calls: 0,
+            slice_lens_ms: Vec::new(),
+            contexts: Vec::new(),
+        }
     }
 }
 impl Transcriber for ScriptedTranscriber {
@@ -63,7 +73,11 @@ impl Transcriber for ScriptedTranscriber {
         for (a, b) in regions {
             let text = self.texts.get(self.calls).copied().unwrap_or("…");
             self.calls += 1;
-            out.push(RawSegment { start_ms: a, end_ms: b, text: text.into() });
+            out.push(RawSegment {
+                start_ms: a,
+                end_ms: b,
+                text: text.into(),
+            });
         }
         Ok(out)
     }
@@ -77,7 +91,10 @@ fn two_tracks_are_labelled_ordered_and_written() {
     wav(dir.path(), "system.wav", 10, &[(5_000, 8_000)]);
     let mut t = ScriptedTranscriber::new(&["Xin chào mọi người", "Chào bạn, bắt đầu nhé"]);
     let mut seen = Vec::new();
-    let out = transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |d, n| seen.push((d, n))).unwrap();
+    let out = transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |d, n| {
+        seen.push((d, n))
+    })
+    .unwrap();
 
     assert_eq!(out.segments.len(), 2);
     assert_eq!(out.segments[0].speaker, Speaker::Me);
@@ -93,7 +110,9 @@ fn two_tracks_are_labelled_ordered_and_written() {
     assert!(txt.contains("Người khác: Chào bạn, bắt đầu nhé"), "{txt}");
     let srt = fs::read_to_string(dir.path().join("transcript.srt")).unwrap();
     assert!(srt.starts_with("1\n00:00:0"), "{srt}");
-    let json: Vec<Segment> = serde_json::from_str(&fs::read_to_string(dir.path().join("transcript.json")).unwrap()).unwrap();
+    let json: Vec<Segment> =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("transcript.json")).unwrap())
+            .unwrap();
     assert_eq!(json, out.segments);
     assert!(!dir.path().join("transcript.tmp").exists());
 }
@@ -104,9 +123,18 @@ fn sync_offset_shifts_only_the_system_track() {
     wav(dir.path(), "mic.wav", 6, &[(1_000, 2_000)]);
     wav(dir.path(), "system.wav", 6, &[(1_000, 2_000)]);
     let mut t = ScriptedTranscriber::new(&["một", "hai"]);
-    let out = transcribe_meeting(dir.path(), 1_379, &mut t, &mut EnergyVad, &mut |_, _| {}).unwrap();
-    let me = out.segments.iter().find(|s| s.speaker == Speaker::Me).unwrap();
-    let others = out.segments.iter().find(|s| s.speaker == Speaker::Others).unwrap();
+    let out =
+        transcribe_meeting(dir.path(), 1_379, &mut t, &mut EnergyVad, &mut |_, _| {}).unwrap();
+    let me = out
+        .segments
+        .iter()
+        .find(|s| s.speaker == Speaker::Me)
+        .unwrap();
+    let others = out
+        .segments
+        .iter()
+        .find(|s| s.speaker == Speaker::Others)
+        .unwrap();
     assert_eq!(others.start_ms - me.start_ms, 1_379);
 }
 
@@ -139,7 +167,10 @@ fn mic_echo_of_system_speech_is_removed() {
     // speakers bleed into the mic: same words, same time
     wav(dir.path(), "mic.wav", 6, &[(2_000, 4_000)]);
     wav(dir.path(), "system.wav", 6, &[(2_000, 4_000)]);
-    let mut t = ScriptedTranscriber::new(&["chúng ta chốt deadline thứ sáu", "chúng ta chốt deadline thứ sáu"]);
+    let mut t = ScriptedTranscriber::new(&[
+        "chúng ta chốt deadline thứ sáu",
+        "chúng ta chốt deadline thứ sáu",
+    ]);
     let out = transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |_, _| {}).unwrap();
     assert_eq!(out.segments.len(), 1);
     assert_eq!(out.segments[0].speaker, Speaker::Others);
@@ -153,17 +184,28 @@ fn long_speech_is_chunked_within_whisper_limits() {
     let mut t = ScriptedTranscriber::new(&[]);
     let out = transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |_, _| {}).unwrap();
     assert!(out.chunks_total >= 3, "{}", out.chunks_total);
-    assert!(t.slice_lens_ms.iter().all(|&ms| ms <= 90_000), "{:?}", t.slice_lens_ms);
+    assert!(
+        t.slice_lens_ms.iter().all(|&ms| ms <= 90_000),
+        "{:?}",
+        t.slice_lens_ms
+    );
 }
 
 #[test]
 fn no_audio_at_all_is_an_error_and_keeps_old_transcript() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("transcript.txt"), "[00:00:01] Tôi: nội dung cũ\n").unwrap();
+    fs::write(
+        dir.path().join("transcript.txt"),
+        "[00:00:01] Tôi: nội dung cũ\n",
+    )
+    .unwrap();
     let mut t = ScriptedTranscriber::new(&[]);
     let r = transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |_, _| {});
     assert!(matches!(r, Err(AiError::Audio { .. })));
-    assert_eq!(fs::read_to_string(dir.path().join("transcript.txt")).unwrap(), "[00:00:01] Tôi: nội dung cũ\n");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("transcript.txt")).unwrap(),
+        "[00:00:01] Tôi: nội dung cũ\n"
+    );
 }
 
 #[test]
@@ -179,9 +221,18 @@ fn unreadable_audio_is_an_error() {
 fn previous_chunk_text_is_passed_as_context_per_track() {
     let dir = tempfile::tempdir().unwrap();
     // two chunks on the mic track (long silence between), one on the system track
-    wav(dir.path(), "mic.wav", 200, &[(1_000, 80_000), (120_000, 190_000)]);
+    wav(
+        dir.path(),
+        "mic.wav",
+        200,
+        &[(1_000, 80_000), (120_000, 190_000)],
+    );
     wav(dir.path(), "system.wav", 10, &[(1_000, 3_000)]);
-    let mut t = ScriptedTranscriber::new(&["chúng ta bàn về Kubernetes", "tiếp tục phần deploy", "câu của người khác"]);
+    let mut t = ScriptedTranscriber::new(&[
+        "chúng ta bàn về Kubernetes",
+        "tiếp tục phần deploy",
+        "câu của người khác",
+    ]);
     transcribe_meeting(dir.path(), 0, &mut t, &mut EnergyVad, &mut |_, _| {}).unwrap();
     assert_eq!(t.contexts.len(), 3, "{:?}", t.contexts);
     assert_eq!(t.contexts[0], "");

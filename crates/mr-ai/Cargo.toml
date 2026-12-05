@@ -1,6 +1,6 @@
 [package]
 name = "mr-ai"
-description = "Local AI for Meeting Recorder: whisper transcription (whisper-rs) and the transcription pipeline."
+description = "Local AI for MeeRe: whisper transcription (whisper-rs) and the transcription pipeline."
 edition.workspace = true
 version.workspace = true
 license.workspace = true

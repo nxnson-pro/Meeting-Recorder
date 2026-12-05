@@ -26,7 +26,11 @@ fn fold_char(c: char) -> char {
     if !matches!(lower as u32, 0xC0..=0x1B0 | 0x1EA0..=0x1EF9) {
         return lower;
     }
-    FROM.chars().zip(TO.chars()).find(|(f, _)| *f == lower).map(|(_, t)| t).unwrap_or(lower)
+    FROM.chars()
+        .zip(TO.chars())
+        .find(|(f, _)| *f == lower)
+        .map(|(_, t)| t)
+        .unwrap_or(lower)
 }
 
 /// The query folded and with whitespace collapsed; `None` if too short or too long.
@@ -61,7 +65,10 @@ pub fn find_lines(text: &str, query: &[char], limit: usize) -> Vec<LineHit> {
         let original: Vec<char> = line.nfc().collect();
         let folded = fold_chars(line);
         if let Some(pos) = folded.windows(query.len()).position(|w| w == query) {
-            hits.push(LineHit { line: i, snippet: snippet(&original, pos, query.len()) });
+            hits.push(LineHit {
+                line: i,
+                snippet: snippet(&original, pos, query.len()),
+            });
         }
     }
     hits

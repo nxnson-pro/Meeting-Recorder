@@ -54,7 +54,9 @@ fn keywords(question: &str) -> Vec<String> {
     let folded: String = fold_chars(question).into_iter().collect();
     let mut out: Vec<String> = folded
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 3 || w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty())
+        .filter(|w| {
+            w.chars().count() >= 3 || w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty()
+        })
         .map(str::to_owned)
         .collect();
     out.sort();
@@ -68,14 +70,20 @@ pub fn relevant_transcript(transcript: &str, question: &str) -> String {
     if estimate_tokens(transcript) <= TRANSCRIPT_BUDGET_TOKENS {
         return transcript.to_owned();
     }
-    let lines: Vec<&str> = transcript.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = transcript
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     let words = keywords(question);
     let windows: Vec<(usize, &[&str])> = lines.chunks(WINDOW_LINES).enumerate().collect();
     let mut scored: Vec<(usize, usize)> = windows
         .iter()
         .map(|(i, w)| {
             let text: String = fold_chars(&w.join("\n")).into_iter().collect();
-            (*i, words.iter().filter(|k| text.contains(k.as_str())).count())
+            (
+                *i,
+                words.iter().filter(|k| text.contains(k.as_str())).count(),
+            )
         })
         .collect();
     // best first; earlier windows win ties
@@ -111,11 +119,19 @@ fn cap_tokens(text: &str, budget: usize) -> String {
 
 fn valid_time(t: &str) -> bool {
     let parts: Vec<&str> = t.split(':').collect();
-    parts.len() == 3 && parts.iter().all(|p| (2..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| (2..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Answers `question` about the meeting. Errors if the question is empty or too long.
-pub fn ask(note: &str, transcript: &str, question: &str, model: &mut dyn ChatModel) -> Result<Answer> {
+pub fn ask(
+    note: &str,
+    transcript: &str,
+    question: &str,
+    model: &mut dyn ChatModel,
+) -> Result<Answer> {
     let q = question.trim();
     if q.is_empty() || q.chars().count() > MAX_QUESTION_CHARS {
         return Err(AiError::Llm("câu hỏi trống hoặc quá dài".into()));
@@ -127,11 +143,18 @@ pub fn ask(note: &str, transcript: &str, question: &str, model: &mut dyn ChatMod
         wrap("question", q)
     );
     let messages = [
-        ChatMessage { role: ChatRole::System, content: SYSTEM.to_owned() },
-        ChatMessage { role: ChatRole::User, content: user },
+        ChatMessage {
+            role: ChatRole::System,
+            content: SYSTEM.to_owned(),
+        },
+        ChatMessage {
+            role: ChatRole::User,
+            content: user,
+        },
     ];
     let raw = model.chat(&messages, &schema(), false)?;
-    let mut answer: Answer = serde_json::from_str(raw.trim()).map_err(|_| AiError::Llm("AI trả lời không đúng định dạng".into()))?;
+    let mut answer: Answer = serde_json::from_str(raw.trim())
+        .map_err(|_| AiError::Llm("AI trả lời không đúng định dạng".into()))?;
     answer.tra_loi = answer.tra_loi.trim().to_owned();
     answer.moc_thoi_gian.retain(|t| valid_time(t));
     answer.moc_thoi_gian.truncate(5);
@@ -147,7 +170,12 @@ mod tests {
 
     struct Fixed(String, Vec<Vec<ChatMessage>>);
     impl ChatModel for Fixed {
-        fn chat(&mut self, messages: &[ChatMessage], _schema: &Value, _last: bool) -> Result<String> {
+        fn chat(
+            &mut self,
+            messages: &[ChatMessage],
+            _schema: &Value,
+            _last: bool,
+        ) -> Result<String> {
             self.1.push(messages.to_vec());
             Ok(self.0.clone())
         }
@@ -158,12 +186,24 @@ mod tests {
 
     #[test]
     fn short_transcript_is_sent_whole_and_times_are_checked() {
-        let mut m = Fixed(r#"{"tra_loi":" Thứ Sáu. ","moc_thoi_gian":["00:01:02","sai","1:2"]}"#.into(), vec![]);
-        let a = ask("# Họp", "[00:01:02] An: release thứ Sáu\n", "Khi nào release?", &mut m).unwrap();
+        let mut m = Fixed(
+            r#"{"tra_loi":" Thứ Sáu. ","moc_thoi_gian":["00:01:02","sai","1:2"]}"#.into(),
+            vec![],
+        );
+        let a = ask(
+            "# Họp",
+            "[00:01:02] An: release thứ Sáu\n",
+            "Khi nào release?",
+            &mut m,
+        )
+        .unwrap();
         assert_eq!(a.tra_loi, "Thứ Sáu.");
         assert_eq!(a.moc_thoi_gian, vec!["00:01:02"]);
         let user = &m.1[0][1].content;
-        assert!(user.contains("<transcript>\n[00:01:02] An: release thứ Sáu\n</transcript>"), "{user}");
+        assert!(
+            user.contains("<transcript>\n[00:01:02] An: release thứ Sáu\n</transcript>"),
+            "{user}"
+        );
         assert!(user.contains("<question>\nKhi nào release?\n</question>"));
     }
 
@@ -182,8 +222,16 @@ mod tests {
     fn long_transcript_keeps_matching_windows_in_order() {
         let mut t = String::new();
         for i in 0..2000 {
-            let topic = if i == 1500 { "ngân sách marketing quý một" } else { "nội dung thảo luận chung chung" };
-            t.push_str(&format!("[00:{:02}:{:02}] Người khác: {topic} {i}\n", i / 60 % 60, i % 60));
+            let topic = if i == 1500 {
+                "ngân sách marketing quý một"
+            } else {
+                "nội dung thảo luận chung chung"
+            };
+            t.push_str(&format!(
+                "[00:{:02}:{:02}] Người khác: {topic} {i}\n",
+                i / 60 % 60,
+                i % 60
+            ));
         }
         let out = relevant_transcript(&t, "Ngân sách marketing là bao nhiêu?");
         assert!(out.contains("ngân sách marketing"));

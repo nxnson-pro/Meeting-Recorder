@@ -20,7 +20,10 @@ fn read_range(path: &Path, from: i64, count: usize) -> Result<Option<Vec<f32>>> 
     if !path.exists() {
         return Ok(None);
     }
-    let err = |reason: String| AiError::Audio { path: path.to_owned(), reason };
+    let err = |reason: String| AiError::Audio {
+        path: path.to_owned(),
+        reason,
+    };
     let mut reader = hound::WavReader::open(path).map_err(|e| err(e.to_string()))?;
     let spec = reader.spec();
     if spec.sample_rate != RATE || spec.channels != 1 {
@@ -57,11 +60,17 @@ fn read_range(path: &Path, from: i64, count: usize) -> Result<Option<Vec<f32>>> 
 /// by `sync_offset_ms` like the transcript.
 pub fn clip_wav(dir: &Path, sync_offset_ms: i64, start_ms: u64, end_ms: u64) -> Result<Vec<u8>> {
     if start_ms > MAX_MEETING_MS || sync_offset_ms.unsigned_abs() > MAX_MEETING_MS {
-        return Err(AiError::Audio { path: dir.to_owned(), reason: "thời điểm không hợp lệ".into() });
+        return Err(AiError::Audio {
+            path: dir.to_owned(),
+            reason: "thời điểm không hợp lệ".into(),
+        });
     }
     let end_ms = end_ms.min(MAX_MEETING_MS + MAX_CLIP_MS);
     let from_ms = start_ms.saturating_sub(PRE_ROLL_MS);
-    let len_ms = end_ms.max(start_ms + 1000).saturating_sub(from_ms).min(MAX_CLIP_MS);
+    let len_ms = end_ms
+        .max(start_ms + 1000)
+        .saturating_sub(from_ms)
+        .min(MAX_CLIP_MS);
     let count = (len_ms * u64::from(RATE) / 1000) as usize;
     let from = (from_ms * u64::from(RATE) / 1000) as i64;
     let offset = sync_offset_ms * i64::from(RATE) / 1000;
@@ -69,12 +78,21 @@ pub fn clip_wav(dir: &Path, sync_offset_ms: i64, start_ms: u64, end_ms: u64) -> 
     let system = read_range(&dir.join("system.wav"), from - offset, count)?;
     let tracks: Vec<Vec<f32>> = [mic, system].into_iter().flatten().collect();
     if tracks.is_empty() {
-        return Err(AiError::Audio { path: dir.to_owned(), reason: "không còn file ghi âm".into() });
+        return Err(AiError::Audio {
+            path: dir.to_owned(),
+            reason: "không còn file ghi âm".into(),
+        });
     }
     let mut out = Cursor::new(Vec::with_capacity(count * 2 + 44));
     {
-        let spec = hound::WavSpec { channels: 1, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let mut w = hound::WavWriter::new(&mut out, spec).map_err(|e| AiError::Llm(e.to_string()))?;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w =
+            hound::WavWriter::new(&mut out, spec).map_err(|e| AiError::Llm(e.to_string()))?;
         for i in 0..count {
             let mixed: f32 = tracks.iter().map(|t| t[i]).sum::<f32>();
             let v = (mixed.clamp(-1.0, 1.0) * 32_767.0) as i16;
@@ -90,7 +108,12 @@ mod tests {
     use super::*;
 
     fn write(path: &Path, samples: &[i16]) {
-        let spec = hound::WavSpec { channels: 1, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
         let mut w = hound::WavWriter::create(path, spec).unwrap();
         for s in samples {
             w.write_sample(*s).unwrap();
@@ -99,7 +122,11 @@ mod tests {
     }
 
     fn samples(wav: &[u8]) -> Vec<i16> {
-        hound::WavReader::new(Cursor::new(wav)).unwrap().samples::<i16>().map(|s| s.unwrap()).collect()
+        hound::WavReader::new(Cursor::new(wav))
+            .unwrap()
+            .samples::<i16>()
+            .map(|s| s.unwrap())
+            .collect()
     }
 
     #[test]
@@ -110,10 +137,14 @@ mod tests {
         write(&dir.path().join("system.wav"), &vec![2000; 32_000]);
         let out = samples(&clip_wav(dir.path(), 1000, 1500, 2500).unwrap());
         assert_eq!(out.len(), (1300 * 16) as usize); // 1.2..2.5 s
-        // at 1.2 s: mic + system (system file t = 0.2 s)
+                                                     // at 1.2 s: mic + system (system file t = 0.2 s)
         assert!((2990..=3010).contains(&out[0]), "{}", out[0]);
         // past 2.0 s: mic has ended, system continues
-        assert!((1990..=2010).contains(&out[out.len() - 1]), "{}", out[out.len() - 1]);
+        assert!(
+            (1990..=2010).contains(&out[out.len() - 1]),
+            "{}",
+            out[out.len() - 1]
+        );
     }
 
     #[test]

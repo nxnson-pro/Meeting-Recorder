@@ -27,6 +27,9 @@ pub struct Settings {
     pub my_name: String,
     /// Obsidian (or any) folder notes are exported to; empty = not set.
     pub export_dir: String,
+    /// Folder holding the meetings; empty = the app data folder. Changed only through
+    /// `storage::change_meetings_dir` (which moves the meetings and restarts).
+    pub meetings_dir: String,
 }
 
 impl Default for Settings {
@@ -38,6 +41,7 @@ impl Default for Settings {
             watch_apps: TapMode::MEETING_APPS.to_vec(),
             my_name: String::new(),
             export_dir: String::new(),
+            meetings_dir: String::new(),
         }
     }
 }
@@ -46,17 +50,28 @@ impl Settings {
     /// Line breaks become ", ", other control characters are dropped, length is capped.
     fn sanitized(mut self) -> Self {
         let mut out = String::new();
-        for part in self.glossary.split(['\n', '\r']).map(str::trim).filter(|p| !p.is_empty()) {
+        for part in self
+            .glossary
+            .split(['\n', '\r'])
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
             if !out.is_empty() {
                 out.push_str(", ");
             }
             out.extend(part.chars().filter(|c| !c.is_control()));
         }
-        self.glossary = out.chars().take(MAX_GLOSSARY_CHARS).collect::<String>().trim().to_owned();
+        self.glossary = out
+            .chars()
+            .take(MAX_GLOSSARY_CHARS)
+            .collect::<String>()
+            .trim()
+            .to_owned();
         if !valid_model_name(&self.llm_model) {
             self.llm_model = DEFAULT_MODEL.to_owned();
         }
-        self.watch_apps.retain(|m| TapMode::MEETING_APPS.contains(m));
+        self.watch_apps
+            .retain(|m| TapMode::MEETING_APPS.contains(m));
         let mut seen = std::collections::HashSet::new();
         self.watch_apps.retain(|m| seen.insert(*m));
         self.my_name = crate::meeting_info::clean_name(&self.my_name);
@@ -65,6 +80,12 @@ impl Settings {
             || !(self.export_dir.is_empty() || Path::new(&self.export_dir).is_absolute())
         {
             self.export_dir.clear();
+        }
+        if self.meetings_dir.chars().any(char::is_control)
+            || self.meetings_dir.len() > 1024
+            || !(self.meetings_dir.is_empty() || Path::new(&self.meetings_dir).is_absolute())
+        {
+            self.meetings_dir.clear();
         }
         self
     }
@@ -83,7 +104,10 @@ impl SettingsStore {
             .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
             .map(Settings::sanitized)
             .unwrap_or_default();
-        Self { path, current: Mutex::new(current) }
+        Self {
+            path,
+            current: Mutex::new(current),
+        }
     }
 
     pub fn get(&self) -> Settings {
@@ -159,9 +183,16 @@ impl Settings {
 
 /// Returns the settings as saved (sanitized), so the UI shows what is really used.
 #[tauri::command]
-pub async fn set_settings(store: State<'_, SettingsStore>, patch: SettingsPatch) -> Result<Settings, String> {
+pub async fn set_settings(
+    store: State<'_, SettingsStore>,
+    patch: SettingsPatch,
+) -> Result<Settings, String> {
     // an invalid model name would silently fall back to the default: refuse it instead
-    if patch.llm_model.as_deref().is_some_and(|m| !valid_model_name(m)) {
+    if patch
+        .llm_model
+        .as_deref()
+        .is_some_and(|m| !valid_model_name(m))
+    {
         return Err("tên model không hợp lệ".into());
     }
     store.update(|s| s.patched(patch))
@@ -198,7 +229,11 @@ mod tests {
         let store = SettingsStore::load(path);
         assert_eq!(store.get(), Settings::default());
         let saved = store
-            .set(Settings { glossary: "ă".repeat(5000), llm_model: "../evil model".into(), ..Settings::default() })
+            .set(Settings {
+                glossary: "ă".repeat(5000),
+                llm_model: "../evil model".into(),
+                ..Settings::default()
+            })
             .unwrap();
         assert_eq!(saved.glossary.chars().count(), MAX_GLOSSARY_CHARS);
         assert_eq!(saved.llm_model, DEFAULT_MODEL);
@@ -214,7 +249,14 @@ mod tests {
         };
         let p: SettingsPatch = serde_json::from_str(r#"{"glossary":"Minh"}"#).unwrap();
         let out = base.clone().patched(p);
-        assert_eq!((out.glossary.as_str(), out.correct_transcript, out.llm_model.as_str()), ("Minh", false, "qwen3:8b"));
+        assert_eq!(
+            (
+                out.glossary.as_str(),
+                out.correct_transcript,
+                out.llm_model.as_str()
+            ),
+            ("Minh", false, "qwen3:8b")
+        );
         let p: SettingsPatch = serde_json::from_str(r#"{"llmModel":"gemma3:4b"}"#).unwrap();
         assert_eq!(base.patched(p).glossary, "Lan");
     }
@@ -225,7 +267,12 @@ mod tests {
         assert!(s.correct_transcript);
         assert_eq!(s.llm_model, DEFAULT_MODEL);
         assert_eq!(s.watch_apps, TapMode::MEETING_APPS.to_vec());
-        let s: Settings = serde_json::from_str(r#"{"watchApps":["zoom","system_except_self","teams","zoom"]}"#).unwrap();
-        assert_eq!(s.sanitized().watch_apps, vec![TapMode::Zoom, TapMode::Teams]);
+        let s: Settings =
+            serde_json::from_str(r#"{"watchApps":["zoom","system_except_self","teams","zoom"]}"#)
+                .unwrap();
+        assert_eq!(
+            s.sanitized().watch_apps,
+            vec![TapMode::Zoom, TapMode::Teams]
+        );
     }
 }

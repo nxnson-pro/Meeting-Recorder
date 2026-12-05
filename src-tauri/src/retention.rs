@@ -19,10 +19,17 @@ pub fn spawn(meetings_root: PathBuf, state_file: PathBuf) {
     std::thread::Builder::new()
         .name("retention".into())
         .spawn(move || loop {
+            if crate::storage::is_relocating() {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                continue;
+            }
             let trash = trash_context();
-            run_once(&meetings_root, &state_file, Local::now().fixed_offset(), &mut |p| {
-                trash.delete(p).map_err(|e| e.to_string())
-            });
+            run_once(
+                &meetings_root,
+                &state_file,
+                Local::now().fixed_offset(),
+                &mut |p| trash.delete(p).map_err(|e| e.to_string()),
+            );
             std::thread::sleep(INTERVAL);
         })
         .expect("failed to spawn retention thread");
@@ -67,8 +74,15 @@ pub fn run_once(
     let mut moved = 0;
     for deletion in plan {
         // The default policy never deletes whole meetings; refuse anything else here too.
-        let PlannedDeletion::Audio { dir } = deletion else { continue };
-        let Some(id) = dir.file_name().and_then(|n| MeetingId::parse(&n.to_string_lossy()).ok()) else { continue };
+        let PlannedDeletion::Audio { dir } = deletion else {
+            continue;
+        };
+        let Some(id) = dir
+            .file_name()
+            .and_then(|n| MeetingId::parse(&n.to_string_lossy()).ok())
+        else {
+            continue;
+        };
         for kind in [FileKind::Mic, FileKind::System] {
             let path = meeting_file(root, &id, kind);
             if path.exists() {
@@ -84,7 +98,9 @@ pub fn run_once(
 }
 
 fn records(root: &Path) -> Vec<MeetingRecord> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
     let mut out: Vec<MeetingRecord> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok())
@@ -95,13 +111,18 @@ fn records(root: &Path) -> Vec<MeetingRecord> {
                 JobStatus::Transcribed
                     | JobStatus::Summarizing
                     | JobStatus::Done
-                    | JobStatus::Failed { stage: Stage::Summarizing, .. }
+                    | JobStatus::Failed {
+                        stage: Stage::Summarizing,
+                        ..
+                    }
             );
             Some(MeetingRecord {
                 dir: root.join(id.as_str()),
                 started_at: meta.started_at,
                 ended_at: meta.ended_at,
-                has_audio: [FileKind::Mic, FileKind::System].iter().any(|k| meeting_file(root, &id, *k).exists()),
+                has_audio: [FileKind::Mic, FileKind::System]
+                    .iter()
+                    .any(|k| meeting_file(root, &id, *k).exists()),
                 processed,
             })
         })
@@ -116,7 +137,13 @@ mod tests {
     use mr_core::detection::RecordingOrigin;
     use mr_core::job::{MeetingMeta, CURRENT_SCHEMA_VERSION};
 
-    fn meeting(root: &Path, id: &str, ended_days_ago: i64, status: JobStatus, now: DateTime<FixedOffset>) {
+    fn meeting(
+        root: &Path,
+        id: &str,
+        ended_days_ago: i64,
+        status: JobStatus,
+        now: DateTime<FixedOffset>,
+    ) {
         let dir = root.join(id);
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["mic.wav", "system.wav", "transcript.txt"] {
@@ -149,15 +176,40 @@ mod tests {
         let root = tmp.path().join("meetings");
         let state = tmp.path().join("retention.json");
         let now = DateTime::parse_from_rfc3339("2026-12-04T12:00:00+07:00").unwrap();
-        meeting(&root, "2026-10-01_090000_old-done", 60, JobStatus::Done, now);
-        meeting(&root, "2026-10-02_090000_old-failed", 60, JobStatus::Failed { stage: Stage::Transcribing, message: "x".into(), retryable: true }, now);
+        meeting(
+            &root,
+            "2026-10-01_090000_old-done",
+            60,
+            JobStatus::Done,
+            now,
+        );
+        meeting(
+            &root,
+            "2026-10-02_090000_old-failed",
+            60,
+            JobStatus::Failed {
+                stage: Stage::Transcribing,
+                message: "x".into(),
+                retryable: true,
+            },
+            now,
+        );
         meeting(&root, "2026-12-01_090000_recent", 3, JobStatus::Done, now);
 
-        assert_eq!(run_once(&root, &state, now, &mut |p| std::fs::remove_file(p).map_err(|e| e.to_string())), 2);
+        assert_eq!(
+            run_once(&root, &state, now, &mut |p| std::fs::remove_file(p)
+                .map_err(|e| e.to_string())),
+            2
+        );
         assert!(!root.join("2026-10-01_090000_old-done/mic.wav").exists());
         assert!(!root.join("2026-10-01_090000_old-done/system.wav").exists());
-        assert!(root.join("2026-10-01_090000_old-done/transcript.txt").exists());
-        assert!(root.join("2026-10-02_090000_old-failed/mic.wav").exists(), "unprocessed audio is kept");
+        assert!(root
+            .join("2026-10-01_090000_old-done/transcript.txt")
+            .exists());
+        assert!(
+            root.join("2026-10-02_090000_old-failed/mic.wav").exists(),
+            "unprocessed audio is kept"
+        );
         assert!(root.join("2026-12-01_090000_recent/mic.wav").exists());
         assert!(state.exists());
     }
@@ -168,9 +220,19 @@ mod tests {
         let root = tmp.path().join("meetings");
         let state = tmp.path().join("retention.json");
         let now = DateTime::parse_from_rfc3339("2026-12-04T12:00:00+07:00").unwrap();
-        meeting(&root, "2026-10-01_090000_old-done", 60, JobStatus::Done, now);
+        meeting(
+            &root,
+            "2026-10-01_090000_old-done",
+            60,
+            JobStatus::Done,
+            now,
+        );
         std::fs::write(&state, "2027-01-01T00:00:00+07:00").unwrap();
-        assert_eq!(run_once(&root, &state, now, &mut |p| std::fs::remove_file(p).map_err(|e| e.to_string())), 0);
+        assert_eq!(
+            run_once(&root, &state, now, &mut |p| std::fs::remove_file(p)
+                .map_err(|e| e.to_string())),
+            0
+        );
         assert!(root.join("2026-10-01_090000_old-done/mic.wav").exists());
     }
 }

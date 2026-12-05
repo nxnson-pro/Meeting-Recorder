@@ -1,4 +1,4 @@
-# Meeting Recorder
+# MeeRe — AI meeting recorder app
 
 > **Cài cho người dùng (không cần build):** xem [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -24,7 +24,7 @@ File âm thanh đã có transcript được chuyển vào Thùng rác sau 30 ng�
 ## Phát triển
 ```bash
 npm install
-npx tauri build --bundles app   # → target/release/bundle/macos/Meeting Recorder.app
+npx tauri build --bundles app   # → target/release/bundle/macos/MeeRe.app
 cargo test --workspace
 ```
 Cấu trúc: `crates/mr-core` (logic thuần, có test), `mr-audio` (ghi âm), `mr-platform` (Core Audio tap qua

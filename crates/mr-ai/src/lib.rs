@@ -1,18 +1,18 @@
-//! Local AI for Meeting Recorder.
+//! Local AI for MeeRe.
 //!
 //! - [`models`]: pinned model files (whisper, Silero VAD) and SHA-256 verification.
 //! - [`Transcriber`] / [`VoiceDetector`]: traits so the pipeline is testable with fakes.
 //! - [`whisper`] (feature `whisper`): whisper.cpp via `whisper-rs` (Metal on macOS).
 //! - [`pipeline`]: two 16 kHz tracks → labelled, de-echoed transcript files.
 
-mod error;
 pub mod clip;
 pub mod correct;
+mod error;
 pub mod models;
 pub mod ollama;
-pub mod summary;
 pub mod pipeline;
 pub mod qa;
+pub mod summary;
 mod wav;
 #[cfg(feature = "whisper")]
 pub mod whisper;
@@ -43,7 +43,11 @@ pub fn tail_words(text: &str, max_chars: usize) -> &str {
     if count <= max_chars {
         return text;
     }
-    let start = text.char_indices().nth(count - max_chars).map(|(i, _)| i).unwrap_or(0);
+    let start = text
+        .char_indices()
+        .nth(count - max_chars)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
     let tail = &text[start..];
     // Already at a word start: keep it whole.
     if text[..start].ends_with(char::is_whitespace) {

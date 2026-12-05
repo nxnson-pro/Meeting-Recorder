@@ -18,7 +18,8 @@ pub fn show_consent(app: &AppHandle, prompt_id: u64, meeting_app: Option<mr_plat
         Some(mr_platform::TapMode::Browser) => "browser",
         _ => "",
     };
-    let url = WebviewUrl::App(format!("index.html?view=consent&prompt={prompt_id}&app={key}").into());
+    let url =
+        WebviewUrl::App(format!("index.html?view=consent&prompt={prompt_id}&app={key}").into());
     let mut builder = WebviewWindowBuilder::new(app, CONSENT_LABEL, url)
         .title("Ghi âm cuộc họp?")
         .inner_size(CONSENT_W, CONSENT_H)
@@ -52,7 +53,11 @@ const MAIN_LABEL: &str = "main";
 /// top left, Dock icon, Cmd+Tab); once it is closed it goes back to living in the menu bar.
 #[cfg(target_os = "macos")]
 fn set_dock_visible(app: &AppHandle, visible: bool) {
-    let policy = if visible { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+    let policy = if visible {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
     if let Err(e) = app.set_activation_policy(policy) {
         eprintln!("cannot change activation policy: {e}");
     }
@@ -63,14 +68,30 @@ fn set_dock_visible(app: &AppHandle, visible: bool) {
 #[cfg(target_os = "macos")]
 pub fn install_app_menu(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::{AboutMetadata, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
-    let close = MenuItem::with_id(app, "app_close_window", "Đóng cửa sổ", true, Some("CmdOrCtrl+W"))?;
-    let quit = MenuItem::with_id(app, "app_quit", "Thoát Meeting Recorder", true, Some("CmdOrCtrl+Q"))?;
-    let app_menu = SubmenuBuilder::new(app, "Meeting Recorder")
-        .item(&PredefinedMenuItem::about(app, Some("Giới thiệu Meeting Recorder"), Some(AboutMetadata::default()))?)
+    let close = MenuItem::with_id(
+        app,
+        "app_close_window",
+        "Đóng cửa sổ",
+        true,
+        Some("CmdOrCtrl+W"),
+    )?;
+    let quit = MenuItem::with_id(app, "app_quit", "Thoát MeeRe", true, Some("CmdOrCtrl+Q"))?;
+    let app_menu = SubmenuBuilder::new(app, "MeeRe")
+        .item(&PredefinedMenuItem::about(
+            app,
+            Some("Giới thiệu MeeRe"),
+            Some(AboutMetadata {
+                comments: Some("AI meeting recorder app".into()),
+                ..Default::default()
+            }),
+        )?)
         .separator()
         .item(&close)
-        .item(&PredefinedMenuItem::hide(app, Some("Ẩn Meeting Recorder"))?)
-        .item(&PredefinedMenuItem::hide_others(app, Some("Ẩn ứng dụng khác"))?)
+        .item(&PredefinedMenuItem::hide(app, Some("Ẩn MeeRe"))?)
+        .item(&PredefinedMenuItem::hide_others(
+            app,
+            Some("Ẩn ứng dụng khác"),
+        )?)
         .separator()
         .item(&quit)
         .build()?;
@@ -84,7 +105,11 @@ pub fn install_app_menu(app: &AppHandle) -> tauri::Result<()> {
         .select_all()
         .build()?;
     let window = SubmenuBuilder::new(app, "Cửa sổ").minimize().build()?;
-    app.set_menu(MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()?)?;
+    app.set_menu(
+        MenuBuilder::new(app)
+            .items(&[&app_menu, &edit, &window])
+            .build()?,
+    )?;
     app.on_menu_event(|app, event| match event.id().as_ref() {
         "app_close_window" => {
             if let Some(w) = app.get_webview_window(MAIN_LABEL) {
@@ -109,7 +134,7 @@ pub fn show_main(app: &AppHandle) {
     }
     let url = WebviewUrl::App("index.html?view=main".into());
     let built = WebviewWindowBuilder::new(app, MAIN_LABEL, url)
-        .title("Meeting Recorder")
+        .title("MeeRe")
         .inner_size(1000.0, 680.0)
         .min_inner_size(760.0, 480.0)
         .center()

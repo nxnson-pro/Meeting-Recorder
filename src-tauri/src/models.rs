@@ -24,7 +24,10 @@ impl Downloader {
     pub fn progress(&self) -> Option<(u64, u64)> {
         let s = self.state.lock().ok()?;
         let (path, total) = s.current.as_ref()?;
-        Some((std::fs::metadata(path).map(|m| m.len()).unwrap_or(0), *total))
+        Some((
+            std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            *total,
+        ))
     }
 
     pub fn last_error(&self) -> Option<String> {
@@ -32,7 +35,11 @@ impl Downloader {
     }
 
     /// Downloads the missing models on a background thread; `on_success` runs afterwards.
-    pub fn start(&self, dir: PathBuf, on_success: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    pub fn start(
+        &self,
+        dir: PathBuf,
+        on_success: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
         {
             let mut s = self.state.lock().map_err(|_| "lock")?;
             if s.current.is_some() {
@@ -74,7 +81,17 @@ fn fetch(dir: &Path, spec: &ModelSpec, state: &Mutex<State>) -> Result<(), Strin
         s.current = Some((tmp.clone(), spec.size_bytes));
     }
     let status = crate::jobs::background_command(curl())
-        .args(["--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5"])
+        .args([
+            "--fail",
+            "--silent",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+        ])
         .args(["--connect-timeout", "20", "--output"])
         .arg(&tmp)
         .arg(spec.url)
@@ -84,7 +101,9 @@ fn fetch(dir: &Path, spec: &ModelSpec, state: &Mutex<State>) -> Result<(), Strin
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("tải {} thất bại (mạng?)", spec.file_name));
     }
-    let ok = std::fs::metadata(&tmp).map(|m| m.len() == spec.size_bytes).unwrap_or(false)
+    let ok = std::fs::metadata(&tmp)
+        .map(|m| m.len() == spec.size_bytes)
+        .unwrap_or(false)
         && verify_sha256(&tmp, spec).is_ok();
     if !ok {
         let _ = std::fs::remove_file(&tmp);
@@ -124,8 +143,13 @@ impl LlmPuller {
     }
 
     /// `model` must already be a valid name (checked by `OllamaClient::new`).
-    pub fn start(&self, model: String, on_success: impl FnOnce() + Send + 'static) -> Result<(), String> {
-        let client = mr_ai::ollama::OllamaClient::new(&model, mr_ai::ollama::DEFAULT_PORT).map_err(|e| e.to_string())?;
+    pub fn start(
+        &self,
+        model: String,
+        on_success: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
+        let client = mr_ai::ollama::OllamaClient::new(&model, mr_ai::ollama::DEFAULT_PORT)
+            .map_err(|e| e.to_string())?;
         {
             let mut s = self.state.lock().map_err(|_| "lock")?;
             if s.current.is_some() {

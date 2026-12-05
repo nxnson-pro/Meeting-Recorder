@@ -87,7 +87,10 @@ enum UiEffect {
 /// Recording start/stop happen under the lock; UI effects afterwards.
 pub fn dispatch(app: &AppHandle, event: Event) {
     let shared = app.state::<Shared>();
-    let my_name = app.try_state::<crate::settings::SettingsStore>().map(|s| s.get().my_name).unwrap_or_default();
+    let my_name = app
+        .try_state::<crate::settings::SettingsStore>()
+        .map(|s| s.get().my_name)
+        .unwrap_or_default();
     let mut effects = Vec::new();
     let elapsed = {
         let mut ctl = shared.lock();
@@ -101,7 +104,9 @@ pub fn dispatch(app: &AppHandle, event: Event) {
             }
             queue = follow_up;
         }
-        ctl.recording.as_ref().map(|r| r.started.elapsed().as_secs())
+        ctl.recording
+            .as_ref()
+            .map(|r| r.started.elapsed().as_secs())
     };
     for effect in effects {
         match effect {
@@ -109,7 +114,9 @@ pub fn dispatch(app: &AppHandle, event: Event) {
             UiEffect::CloseConsent => ui::close_consent(app),
             UiEffect::Notify(title, body) => ui::notify(app, title, &body),
             UiEffect::Process(dir) => {
-                let id = dir.file_name().and_then(|n| mr_core::meeting_id::MeetingId::parse(&n.to_string_lossy()).ok());
+                let id = dir
+                    .file_name()
+                    .and_then(|n| mr_core::meeting_id::MeetingId::parse(&n.to_string_lossy()).ok());
                 if let (Some(id), Some(jobs)) = (id, app.try_state::<crate::jobs::JobQueue>()) {
                     jobs.enqueue(id);
                 }
@@ -126,7 +133,13 @@ pub fn dispatch_async(app: &AppHandle, event: Event) {
 }
 
 /// Applies one action; may return an event to feed back (e.g. recording failed).
-fn apply(ctl: &mut Controller, shared: &Shared, action: Action, my_name: &str, fx: &mut Vec<UiEffect>) -> Option<Event> {
+fn apply(
+    ctl: &mut Controller,
+    shared: &Shared,
+    action: Action,
+    my_name: &str,
+    fx: &mut Vec<UiEffect>,
+) -> Option<Event> {
     match action {
         Action::ShowPrompt { prompt_id } => {
             ctl.prompt_app = ctl.meeting_app;
@@ -151,6 +164,15 @@ fn apply(ctl: &mut Controller, shared: &Shared, action: Action, my_name: &str, f
             if ctl.recording.is_some() {
                 return None;
             }
+            if crate::storage::is_relocating() {
+                fx.push(UiEffect::Notify(
+                    "Không ghi âm được",
+                    "Đang đổi thư mục lưu, thử lại sau khi app khởi động lại.".into(),
+                ));
+                return Some(Event::RecordingFailed {
+                    at_ms: shared.now_ms(),
+                });
+            }
             // manual: the user did not pick an app, so record all system audio except this app
             let app = match origin {
                 mr_core::detection::RecordingOrigin::Auto => ctl.prompt_app.take(),
@@ -163,7 +185,9 @@ fn apply(ctl: &mut Controller, shared: &Shared, action: Action, my_name: &str, f
                 }
                 Err(message) => {
                     fx.push(UiEffect::Notify("Không ghi âm được", message));
-                    Some(Event::RecordingFailed { at_ms: shared.now_ms() })
+                    Some(Event::RecordingFailed {
+                        at_ms: shared.now_ms(),
+                    })
                 }
             }
         }
@@ -171,7 +195,10 @@ fn apply(ctl: &mut Controller, shared: &Shared, action: Action, my_name: &str, f
             if let Some(active) = ctl.recording.take() {
                 match recording::stop(&ctl.meetings_root, active) {
                     Ok(dir) => {
-                        fx.push(UiEffect::Notify("Đã lưu bản ghi", "Đang tạo transcript…".into()));
+                        fx.push(UiEffect::Notify(
+                            "Đã lưu bản ghi",
+                            "Đang tạo transcript…".into(),
+                        ));
                         fx.push(UiEffect::Process(dir));
                     }
                     Err(message) => fx.push(UiEffect::Notify("Lỗi khi lưu bản ghi", message)),
@@ -180,7 +207,10 @@ fn apply(ctl: &mut Controller, shared: &Shared, action: Action, my_name: &str, f
             None
         }
         Action::NotifyEnded => {
-            fx.push(UiEffect::Notify("Cuộc họp đã kết thúc", "Đã dừng ghi âm tự động.".into()));
+            fx.push(UiEffect::Notify(
+                "Cuộc họp đã kết thúc",
+                "Đã dừng ghi âm tự động.".into(),
+            ));
             None
         }
     }

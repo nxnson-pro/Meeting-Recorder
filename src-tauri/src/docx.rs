@@ -85,7 +85,14 @@ pub fn markdown_to_docx(md: &str) -> Result<Vec<u8>, String> {
             Event::End(TagEnd::Emphasis) => st.italic = false,
             Event::Text(t) | Event::Code(t) => st.text(&t),
             Event::SoftBreak => st.text(" "),
-            Event::HardBreak => st.runs.push(Run::new().add_break(BreakType::TextWrapping)),
+            Event::HardBreak => {
+                let r = Run::new().add_break(BreakType::TextWrapping);
+                if st.in_cell {
+                    st.cell.push(r);
+                } else {
+                    st.runs.push(r);
+                }
+            }
             Event::Rule => {
                 doc = st.flush(doc);
                 doc = doc.add_paragraph(Paragraph::new());
@@ -138,7 +145,9 @@ pub fn markdown_to_docx(md: &str) -> Result<Vec<u8>, String> {
     }
     doc = st.flush(doc);
     let mut out = std::io::Cursor::new(Vec::new());
-    doc.build().pack(&mut out).map_err(|e| format!("không tạo được file Word: {e}"))?;
+    doc.build()
+        .pack(&mut out)
+        .map_err(|e| format!("không tạo được file Word: {e}"))?;
     Ok(out.into_inner())
 }
 
@@ -154,7 +163,8 @@ mod tests {
         // document.xml is deflated: check the text survives a round trip through the zip reader
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut xml = String::new();
-        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml)
+            .unwrap();
         for s in ["Họp sprint", "Thời gian:", "Viết test", "An"] {
             assert!(xml.contains(s), "{s}");
         }

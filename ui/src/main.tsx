@@ -16,7 +16,7 @@ function App() {
   if (view === "main") {
     return <MainWindow />;
   }
-  return <p className="placeholder">Meeting Recorder đang chạy trên menu bar.</p>;
+  return <p className="placeholder">MeeRe đang chạy trên menu bar.</p>;
 }
 
 const root = document.getElementById("root");

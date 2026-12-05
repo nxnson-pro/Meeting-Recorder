@@ -1,16 +1,17 @@
-//! Meeting Recorder menu-bar app: watches Teams, asks consent, records mic + Teams audio,
+//! MeeRe menu-bar app: watches Teams, asks consent, records mic + Teams audio,
 //! then transcribes and summarises locally. A history window lists past meetings.
 
 mod commands;
 mod controller;
+mod docx;
 mod jobs;
+mod meeting_info;
 mod models;
 mod recording;
 mod retention;
-mod docx;
-mod meeting_info;
-mod tools;
 mod settings;
+mod storage;
+mod tools;
 mod tray;
 mod ui;
 
@@ -43,7 +44,9 @@ fn spawn_detector_loop(app: AppHandle) {
         .spawn(move || loop {
             let shared = app.state::<Shared>();
             let watched = app.state::<settings::SettingsStore>().get().watch_apps;
-            let picked = mr_platform::pick_meeting_app(&watched, |m| mr_platform::app_activity(m).unwrap_or_default());
+            let picked = mr_platform::pick_meeting_app(&watched, |m| {
+                mr_platform::app_activity(m).unwrap_or_default()
+            });
             // While recording, follow the app the recording taps (a second app using the mic
             // must neither end it nor change what is recorded).
             let activity = match shared.recording_mode() {
@@ -77,7 +80,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .invoke_handler(tauri::generate_handler![
             consent_answer,
             commands::list_meetings,
@@ -106,6 +112,7 @@ pub fn run() {
             tools::weekly_digest,
             tools::export_digest_to_folder,
             tools::ask_meeting,
+            storage::change_meetings_dir,
             settings::get_settings,
             settings::set_settings,
         ])
@@ -114,13 +121,18 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let data = app.path().app_data_dir()?;
-            let root = data.join("meetings");
+            let store = settings::SettingsStore::load(data.join("settings.json"));
+            let root = storage::resolve_root(&data.join("meetings"), &store.get().meetings_dir);
+            app.manage(store);
             app.manage(Shared::new(root.clone()));
             app.manage(models::Downloader::default());
             app.manage(models::LlmPuller::default());
-            app.manage(settings::SettingsStore::load(data.join("settings.json")));
             retention::spawn(root.clone(), data.join("retention-last-run.txt"));
-            app.manage(jobs::JobQueue::start(app.handle().clone(), root, data.join("models")));
+            app.manage(jobs::JobQueue::start(
+                app.handle().clone(),
+                root,
+                data.join("models"),
+            ));
             tray::create(app.handle())?;
             #[cfg(target_os = "macos")]
             ui::install_app_menu(app.handle())?;
@@ -128,10 +140,12 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Meeting Recorder")
+        .expect("error while building MeeRe")
         .run(|app, event| match event {
             // Tray-only app: closing a window must not quit.
-            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } => api.prevent_exit(),
             // Opening the app again (Finder, Launchpad, Spotlight) shows the history window.
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => ui::show_main(app),

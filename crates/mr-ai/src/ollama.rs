@@ -34,13 +34,55 @@ pub struct LlmChoice {
 /// Open-weight models that handle Vietnamese well, all free to use. Licences that allow
 /// research only (e.g. qwen2.5 3B) are left out on purpose.
 pub const LLM_CATALOG: &[LlmChoice] = &[
-    LlmChoice { name: "qwen2.5:7b-instruct", size_gb: 4.7, min_ram_gb: 16, license: "Apache 2.0", note: "Mặc định. Tiếng Việt tốt, cân bằng tốc độ và chất lượng." },
-    LlmChoice { name: "qwen3:8b", size_gb: 5.2, min_ram_gb: 16, license: "Apache 2.0", note: "Thế hệ mới hơn, hiểu ngữ cảnh tốt hơn, tốc độ tương đương." },
-    LlmChoice { name: "qwen2.5:14b-instruct", size_gb: 9.0, min_ram_gb: 32, license: "Apache 2.0", note: "Chính xác hơn, chậm khoảng 2 lần." },
-    LlmChoice { name: "qwen3:14b", size_gb: 9.3, min_ram_gb: 32, license: "Apache 2.0", note: "Chất lượng cao nhất trong danh sách, chậm khoảng 2 lần." },
-    LlmChoice { name: "gemma3:12b", size_gb: 8.1, min_ram_gb: 24, license: "Gemma Terms of Use", note: "Của Google, đa ngôn ngữ tốt. Miễn phí, có điều khoản sử dụng riêng." },
-    LlmChoice { name: "qwen3:4b", size_gb: 2.5, min_ram_gb: 8, license: "Apache 2.0", note: "Nhẹ, cho máy 8 GB RAM. Biên bản sơ sài hơn." },
-    LlmChoice { name: "gemma3:4b", size_gb: 3.3, min_ram_gb: 8, license: "Gemma Terms of Use", note: "Nhẹ, cho máy 8 GB RAM. Miễn phí, có điều khoản sử dụng riêng." },
+    LlmChoice {
+        name: "qwen2.5:7b-instruct",
+        size_gb: 4.7,
+        min_ram_gb: 16,
+        license: "Apache 2.0",
+        note: "Mặc định. Tiếng Việt tốt, cân bằng tốc độ và chất lượng.",
+    },
+    LlmChoice {
+        name: "qwen3:8b",
+        size_gb: 5.2,
+        min_ram_gb: 16,
+        license: "Apache 2.0",
+        note: "Thế hệ mới hơn, hiểu ngữ cảnh tốt hơn, tốc độ tương đương.",
+    },
+    LlmChoice {
+        name: "qwen2.5:14b-instruct",
+        size_gb: 9.0,
+        min_ram_gb: 32,
+        license: "Apache 2.0",
+        note: "Chính xác hơn, chậm khoảng 2 lần.",
+    },
+    LlmChoice {
+        name: "qwen3:14b",
+        size_gb: 9.3,
+        min_ram_gb: 32,
+        license: "Apache 2.0",
+        note: "Chất lượng cao nhất trong danh sách, chậm khoảng 2 lần.",
+    },
+    LlmChoice {
+        name: "gemma3:12b",
+        size_gb: 8.1,
+        min_ram_gb: 24,
+        license: "Gemma Terms of Use",
+        note: "Của Google, đa ngôn ngữ tốt. Miễn phí, có điều khoản sử dụng riêng.",
+    },
+    LlmChoice {
+        name: "qwen3:4b",
+        size_gb: 2.5,
+        min_ram_gb: 8,
+        license: "Apache 2.0",
+        note: "Nhẹ, cho máy 8 GB RAM. Biên bản sơ sài hơn.",
+    },
+    LlmChoice {
+        name: "gemma3:4b",
+        size_gb: 3.3,
+        min_ram_gb: 8,
+        license: "Gemma Terms of Use",
+        note: "Nhẹ, cho máy 8 GB RAM. Miễn phí, có điều khoản sử dụng riêng.",
+    },
 ];
 
 /// Ollama "cloud" models (`gpt-oss:120b-cloud`, `…:cloud`) run on Ollama's servers: the
@@ -56,8 +98,12 @@ pub fn valid_model_name(name: &str) -> bool {
     let mut chars = name.chars();
     !is_cloud_model(name)
         && name.len() <= 100
-        && chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | ':' | '/'))
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | ':' | '/')
+        })
         && !name.contains("..")
         && !name.contains("//")
         && name.matches(':').count() <= 1
@@ -65,7 +111,13 @@ pub fn valid_model_name(name: &str) -> bool {
 
 /// `llama3.1` and `llama3.1:latest` are the same model in Ollama.
 fn same_model(a: &str, b: &str) -> bool {
-    let full = |n: &str| if n.contains(':') { n.to_owned() } else { format!("{n}:latest") };
+    let full = |n: &str| {
+        if n.contains(':') {
+            n.to_owned()
+        } else {
+            format!("{n}:latest")
+        }
+    };
     full(a) == full(b)
 }
 
@@ -77,7 +129,8 @@ const MAX_RESPONSE_BYTES: usize = MAX_LLM_OUTPUT_BYTES * 2 + 64 * 1024;
 pub trait ChatModel {
     /// `schema` constrains the output (Ollama structured output). `last_call` lets the
     /// implementation unload the model afterwards to free RAM.
-    fn chat(&mut self, messages: &[ChatMessage], schema: &Value, last_call: bool) -> Result<String>;
+    fn chat(&mut self, messages: &[ChatMessage], schema: &Value, last_call: bool)
+        -> Result<String>;
     /// Model name recorded in meta.json.
     fn model_name(&self) -> &str;
 }
@@ -128,13 +181,20 @@ impl OllamaClient {
     /// (cloud models, `remote_host` in its manifest) whatever its name: the transcript would
     /// leave the machine. Checked before any meeting content is sent; fails closed.
     pub fn ensure_local_model(&self) -> Result<()> {
-        let body = serde_json::to_vec(&json!({ "model": self.model })).map_err(|e| AiError::Llm(e.to_string()))?;
+        let body = serde_json::to_vec(&json!({ "model": self.model }))
+            .map_err(|e| AiError::Llm(e.to_string()))?;
         let resp = self.request("POST", "/api/show", Some(&body), Duration::from_secs(10))?;
-        let v: Value = serde_json::from_slice(&resp).map_err(|e| AiError::Llm(format!("bad /api/show: {e}")))?;
+        let v: Value = serde_json::from_slice(&resp)
+            .map_err(|e| AiError::Llm(format!("bad /api/show: {e}")))?;
         let remote = !v["remote_host"].is_null() || !v["remote_model"].is_null();
-        let local_weights = v["details"]["format"].as_str().is_some_and(|f| !f.is_empty());
+        let local_weights = v["details"]["format"]
+            .as_str()
+            .is_some_and(|f| !f.is_empty());
         if remote || !local_weights {
-            return Err(AiError::Llm(format!("{} không chạy trên máy (model cloud/remote), không dùng được", self.model)));
+            return Err(AiError::Llm(format!(
+                "{} không chạy trên máy (model cloud/remote), không dùng được",
+                self.model
+            )));
         }
         Ok(())
     }
@@ -147,7 +207,8 @@ impl OllamaClient {
     /// Names of the models already pulled. `LlmUnavailable` if the server is not running.
     pub fn installed_models(&self) -> Result<Vec<String>> {
         let body = self.request("GET", "/api/tags", None, Duration::from_secs(5))?;
-        let v: Value = serde_json::from_slice(&body).map_err(|e| AiError::Llm(format!("bad /api/tags: {e}")))?;
+        let v: Value = serde_json::from_slice(&body)
+            .map_err(|e| AiError::Llm(format!("bad /api/tags: {e}")))?;
         Ok(v["models"]
             .as_array()
             .map(|ms| {
@@ -165,8 +226,14 @@ impl OllamaClient {
     /// Removes this client's model from the local server (`DELETE /api/delete`), freeing its
     /// disk space. Ollama answers 404 if it is not installed.
     pub fn delete(&self) -> Result<()> {
-        let body = serde_json::to_vec(&json!({ "model": self.model })).map_err(|e| AiError::Llm(e.to_string()))?;
-        self.request("DELETE", "/api/delete", Some(&body), Duration::from_secs(30))?;
+        let body = serde_json::to_vec(&json!({ "model": self.model }))
+            .map_err(|e| AiError::Llm(e.to_string()))?;
+        self.request(
+            "DELETE",
+            "/api/delete",
+            Some(&body),
+            Duration::from_secs(30),
+        )?;
         Ok(())
     }
 
@@ -179,7 +246,8 @@ impl OllamaClient {
         // Long pauses happen while a layer is verified; a dead server still ends the pull.
         stream.set_read_timeout(Some(Duration::from_secs(600)))?;
         stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-        let body = serde_json::to_vec(&json!({ "model": self.model, "stream": true })).map_err(|e| AiError::Llm(e.to_string()))?;
+        let body = serde_json::to_vec(&json!({ "model": self.model, "stream": true }))
+            .map_err(|e| AiError::Llm(e.to_string()))?;
         let head = format!(
             "POST /api/pull HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.port,
@@ -192,7 +260,11 @@ impl OllamaClient {
         let mut reader = BufReader::new(stream.take(MAX_PULL_STREAM_BYTES));
         let mut line = String::new();
         read_capped_line(&mut reader, &mut line)?;
-        let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let status: u16 = line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
         loop {
             line.clear();
             if read_capped_line(&mut reader, &mut line)? == 0 {
@@ -212,7 +284,9 @@ impl OllamaClient {
             if read_capped_line(&mut reader, &mut line)? == 0 {
                 break;
             }
-            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
             if let Some(err) = v["error"].as_str() {
                 return Err(AiError::Llm(err.chars().take(200).collect()));
             }
@@ -226,11 +300,21 @@ impl OllamaClient {
         if status != 200 {
             return Err(AiError::Llm(format!("HTTP {status}")));
         }
-        if done { Ok(()) } else { Err(AiError::Llm("pull ended before success".into())) }
+        if done {
+            Ok(())
+        } else {
+            Err(AiError::Llm("pull ended before success".into()))
+        }
     }
 
     /// One HTTP/1.0 exchange; returns the body of a 200 response.
-    fn request(&self, method: &str, path: &str, body: Option<&[u8]>, read_timeout: Duration) -> Result<Vec<u8>> {
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        read_timeout: Duration,
+    ) -> Result<Vec<u8>> {
         let mut stream = TcpStream::connect_timeout(&self.addr(), self.connect_timeout)
             .map_err(|e| AiError::LlmUnavailable(e.to_string()))?;
         stream.set_read_timeout(Some(read_timeout))?;
@@ -282,15 +366,26 @@ pub(crate) fn parse_response(raw: &[u8]) -> Result<Vec<u8>> {
     let head = String::from_utf8_lossy(&raw[..split]);
     let body = raw[split + 4..].to_vec();
     let status_line = head.lines().next().unwrap_or_default();
-    let status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-    if head.lines().any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked")) {
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if head.lines().any(|l| {
+        l.to_ascii_lowercase().starts_with("transfer-encoding:")
+            && l.to_ascii_lowercase().contains("chunked")
+    }) {
         return Err(AiError::Llm("unexpected chunked response".into()));
     }
     if status != 200 {
         // Ollama errors are {"error": "..."}; keep it short, never echo the request.
         let msg = serde_json::from_slice::<Value>(&body)
             .ok()
-            .and_then(|v| v["error"].as_str().map(|s| s.chars().take(200).collect::<String>()))
+            .and_then(|v| {
+                v["error"]
+                    .as_str()
+                    .map(|s| s.chars().take(200).collect::<String>())
+            })
             .unwrap_or_default();
         return Err(AiError::Llm(format!("HTTP {status} {msg}")));
     }
@@ -298,7 +393,12 @@ pub(crate) fn parse_response(raw: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl ChatModel for OllamaClient {
-    fn chat(&mut self, messages: &[ChatMessage], schema: &Value, last_call: bool) -> Result<String> {
+    fn chat(
+        &mut self,
+        messages: &[ChatMessage],
+        schema: &Value,
+        last_call: bool,
+    ) -> Result<String> {
         let request = json!({
             "model": self.model,
             "messages": messages,
@@ -318,7 +418,8 @@ impl ChatModel for OllamaClient {
         }
         let body = serde_json::to_vec(&request).map_err(|e| AiError::Llm(e.to_string()))?;
         let resp = self.request("POST", "/api/chat", Some(&body), self.read_timeout)?;
-        let v: Value = serde_json::from_slice(&resp).map_err(|e| AiError::Llm(format!("bad /api/chat JSON: {e}")))?;
+        let v: Value = serde_json::from_slice(&resp)
+            .map_err(|e| AiError::Llm(format!("bad /api/chat JSON: {e}")))?;
         v["message"]["content"]
             .as_str()
             .map(str::to_owned)
@@ -352,7 +453,10 @@ mod tests {
                     let head = String::from_utf8_lossy(&req[..p]).to_string();
                     let len: usize = head
                         .lines()
-                        .find_map(|l| l.strip_prefix("Content-Length: ").map(|v| v.trim().parse().unwrap()))
+                        .find_map(|l| {
+                            l.strip_prefix("Content-Length: ")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
                         .unwrap_or(0);
                     if req.len() >= p + 4 + len {
                         break;
@@ -370,13 +474,37 @@ mod tests {
 
     #[test]
     fn model_names_are_validated() {
-        for ok in ["qwen2.5:7b-instruct", "qwen3:8b", "gemma3:12b", "llama3.1", "library/qwen3:14b", "hf.co/user/model:q4_k_m"] {
+        for ok in [
+            "qwen2.5:7b-instruct",
+            "qwen3:8b",
+            "gemma3:12b",
+            "llama3.1",
+            "library/qwen3:14b",
+            "hf.co/user/model:q4_k_m",
+        ] {
             assert!(valid_model_name(ok), "{ok}");
         }
-        for bad in ["gpt-oss:120b-cloud", "qwen3-coder:480b-cloud", "kimi:cloud", "x-cloud", "", "Qwen3", "../etc", "a b", "x\"y", "a:b:c", "http://x", "-rm", &"a".repeat(101)] {
+        for bad in [
+            "gpt-oss:120b-cloud",
+            "qwen3-coder:480b-cloud",
+            "kimi:cloud",
+            "x-cloud",
+            "",
+            "Qwen3",
+            "../etc",
+            "a b",
+            "x\"y",
+            "a:b:c",
+            "http://x",
+            "-rm",
+            &"a".repeat(101),
+        ] {
             assert!(!valid_model_name(bad), "{bad}");
         }
-        assert!(matches!(OllamaClient::new("bad name", DEFAULT_PORT), Err(AiError::Llm(_))));
+        assert!(matches!(
+            OllamaClient::new("bad name", DEFAULT_PORT),
+            Err(AiError::Llm(_))
+        ));
         for m in LLM_CATALOG {
             assert!(valid_model_name(m.name), "{}", m.name);
         }
@@ -396,10 +524,18 @@ mod tests {
     #[test]
     fn remote_model_is_refused_before_chat() {
         let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"remote_host\":\"https://ollama.com:443\",\"remote_model\":\"gpt-oss:20b\",\"details\":{}}");
-        assert!(OllamaClient::new("mymodel:latest", port).unwrap().ensure_local_model().is_err());
+        assert!(OllamaClient::new("mymodel:latest", port)
+            .unwrap()
+            .ensure_local_model()
+            .is_err());
         h.join().unwrap();
-        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"details\":{\"format\":\"gguf\",\"family\":\"qwen2\"}}");
-        OllamaClient::new(DEFAULT_MODEL, port).unwrap().ensure_local_model().unwrap();
+        let (port, h) = serve_once(
+            "HTTP/1.0 200 OK\r\n\r\n{\"details\":{\"format\":\"gguf\",\"family\":\"qwen2\"}}",
+        );
+        OllamaClient::new(DEFAULT_MODEL, port)
+            .unwrap()
+            .ensure_local_model()
+            .unwrap();
         h.join().unwrap();
     }
 
@@ -426,12 +562,18 @@ mod tests {
     #[test]
     fn delete_sends_model_name() {
         let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n");
-        OllamaClient::new("gemma3:4b", port).unwrap().delete().unwrap();
+        OllamaClient::new("gemma3:4b", port)
+            .unwrap()
+            .delete()
+            .unwrap();
         let req = h.join().unwrap();
         assert!(req.starts_with("DELETE /api/delete HTTP/1.0\r\n"), "{req}");
         assert!(req.contains("\"model\":\"gemma3:4b\""), "{req}");
         let (port, h) = serve_once("HTTP/1.0 404 Not Found\r\n\r\n{\"error\":\"model not found\"}");
-        assert!(OllamaClient::new("gemma3:4b", port).unwrap().delete().is_err());
+        assert!(OllamaClient::new("gemma3:4b", port)
+            .unwrap()
+            .delete()
+            .is_err());
         h.join().unwrap();
     }
 
@@ -440,7 +582,10 @@ mod tests {
         let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"status\":\"pulling manifest\"}\n{\"error\":\"pull model manifest: file does not exist\"}\n");
         let c = OllamaClient::new("nope:1b", port).unwrap();
         let err = c.pull(&mut |_, _| {}).unwrap_err();
-        assert!(matches!(&err, AiError::Llm(m) if m.contains("does not exist")), "{err}");
+        assert!(
+            matches!(&err, AiError::Llm(m) if m.contains("does not exist")),
+            "{err}"
+        );
         h.join().unwrap();
     }
 
@@ -448,10 +593,16 @@ mod tests {
     fn qwen3_is_asked_not_to_think() {
         let ok = "HTTP/1.0 200 OK\r\n\r\n{\"message\":{\"content\":\"{}\"}}";
         let (port, h) = serve_once(ok);
-        OllamaClient::new("qwen3:8b", port).unwrap().chat(&[], &json!({}), false).unwrap();
+        OllamaClient::new("qwen3:8b", port)
+            .unwrap()
+            .chat(&[], &json!({}), false)
+            .unwrap();
         assert!(h.join().unwrap().contains("\"think\":false"));
         let (port, h) = serve_once(ok);
-        OllamaClient::new("gemma3:4b", port).unwrap().chat(&[], &json!({}), false).unwrap();
+        OllamaClient::new("gemma3:4b", port)
+            .unwrap()
+            .chat(&[], &json!({}), false)
+            .unwrap();
         assert!(!h.join().unwrap().contains("\"think\""));
     }
 
@@ -462,7 +613,9 @@ mod tests {
         );
         let mut c = OllamaClient::new(DEFAULT_MODEL, port).unwrap();
         let msgs = mr_core::prompt::single_messages("[00:00:01] Tôi: xin chào");
-        let out = c.chat(&msgs, &mr_core::prompt::map_result_schema(), true).unwrap();
+        let out = c
+            .chat(&msgs, &mr_core::prompt::map_result_schema(), true)
+            .unwrap();
         assert_eq!(out, "{\"tom_tat\":\"ok\"}");
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /api/chat HTTP/1.0\r\n"), "{req}");
@@ -473,30 +626,43 @@ mod tests {
 
     #[test]
     fn http_error_is_reported() {
-        let (port, h) = serve_once("HTTP/1.0 404 Not Found\r\n\r\n{\"error\":\"model 'x' not found\"}");
+        let (port, h) =
+            serve_once("HTTP/1.0 404 Not Found\r\n\r\n{\"error\":\"model 'x' not found\"}");
         let mut c = OllamaClient::new(DEFAULT_MODEL, port).unwrap();
         let err = c.chat(&[], &json!({}), false).unwrap_err();
-        assert!(matches!(&err, AiError::Llm(m) if m.contains("404") && m.contains("not found")), "{err}");
+        assert!(
+            matches!(&err, AiError::Llm(m) if m.contains("404") && m.contains("not found")),
+            "{err}"
+        );
         h.join().unwrap();
     }
 
     #[test]
     fn server_down_is_unavailable() {
         // bind then drop to get a port nothing listens on
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let c = OllamaClient::new(DEFAULT_MODEL, port).unwrap();
         assert!(!c.is_ready().unwrap());
         let mut c = c;
-        assert!(matches!(c.chat(&[], &json!({}), false), Err(AiError::LlmUnavailable(_))));
+        assert!(matches!(
+            c.chat(&[], &json!({}), false),
+            Err(AiError::LlmUnavailable(_))
+        ));
     }
 
     #[test]
     fn is_ready_checks_model_is_pulled() {
-        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"llama3:8b\"}]}");
+        let (port, h) =
+            serve_once("HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"llama3:8b\"}]}");
         let c = OllamaClient::new(DEFAULT_MODEL, port).unwrap();
         assert!(!c.is_ready().unwrap());
         h.join().unwrap();
-        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"qwen2.5:7b-instruct\"}]}");
+        let (port, h) =
+            serve_once("HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"qwen2.5:7b-instruct\"}]}");
         let c = OllamaClient::new(DEFAULT_MODEL, port).unwrap();
         assert!(c.is_ready().unwrap());
         h.join().unwrap();
@@ -505,7 +671,13 @@ mod tests {
     #[test]
     fn chunked_and_malformed_responses_are_rejected() {
         assert!(parse_response(b"garbage").is_err());
-        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").is_err());
-        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\n\r\nbody").unwrap(), b"body");
+        assert!(parse_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        )
+        .is_err());
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\r\n\r\nbody").unwrap(),
+            b"body"
+        );
     }
 }

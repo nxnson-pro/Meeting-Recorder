@@ -44,7 +44,11 @@ impl Recorder {
     }
 
     /// Replaces the source of track `index` (see [`TrackRecorder::swap_source`]).
-    pub fn swap_track(&mut self, index: usize, source: Box<dyn AudioSource>) -> Result<StreamFormat> {
+    pub fn swap_track(
+        &mut self,
+        index: usize,
+        source: Box<dyn AudioSource>,
+    ) -> Result<StreamFormat> {
         let track = self.tracks.get_mut(index).ok_or(AudioError::NoTracks)?;
         track.swap_source(source)
     }

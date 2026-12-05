@@ -8,18 +8,18 @@ use std::path::Path;
 
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
 use mr_ai::ollama::{LlmChoice, OllamaClient, DEFAULT_PORT, LLM_CATALOG};
-use mr_core::template::MeetingType;
-use mr_core::transcript::{relabel_plain_text, Segment, SpeakerNames};
 use mr_core::job::{JobStatus, MeetingMeta, Stage};
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
+use mr_core::template::MeetingType;
+use mr_core::transcript::{relabel_plain_text, Segment, SpeakerNames};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::controller::Shared;
 use crate::jobs::JobQueue;
 use crate::models::{Downloader, LlmPuller};
-use crate::settings::SettingsStore;
 use crate::recording::{read_meta, write_meta};
+use crate::settings::SettingsStore;
 
 /// Largest text file shown in the UI.
 const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
@@ -49,19 +49,40 @@ pub struct MeetingRow {
 }
 
 fn has_audio(root: &Path, id: &MeetingId) -> bool {
-    [FileKind::Mic, FileKind::System].iter().any(|k| meeting_file(root, id, *k).exists())
+    [FileKind::Mic, FileKind::System]
+        .iter()
+        .any(|k| meeting_file(root, id, *k).exists())
 }
 
 fn row(root: &Path, meta: &MeetingMeta, id: &MeetingId, busy: bool) -> MeetingRow {
     let (state, status_text, progress) = match &meta.status {
         JobStatus::Recording => ("recording", "Đang ghi âm".to_owned(), None),
-        JobStatus::Recorded => (if busy { "working" } else { "queued" }, "Chờ tạo transcript".to_owned(), None),
-        JobStatus::Transcribing { done_chunks, total_chunks } => {
+        JobStatus::Recorded => (
+            if busy { "working" } else { "queued" },
+            "Chờ tạo transcript".to_owned(),
+            None,
+        ),
+        JobStatus::Transcribing {
+            done_chunks,
+            total_chunks,
+        } => {
             let pct = (*total_chunks > 0).then(|| done_chunks * 100 / total_chunks);
-            (if busy { "working" } else { "queued" }, "Đang tạo transcript".to_owned(), pct)
+            (
+                if busy { "working" } else { "queued" },
+                "Đang tạo transcript".to_owned(),
+                pct,
+            )
         }
-        JobStatus::Transcribed => (if busy { "working" } else { "queued" }, "Chờ tạo ghi chú".to_owned(), None),
-        JobStatus::Summarizing => (if busy { "working" } else { "queued" }, "Đang tạo ghi chú (AI)".to_owned(), None),
+        JobStatus::Transcribed => (
+            if busy { "working" } else { "queued" },
+            "Chờ tạo ghi chú".to_owned(),
+            None,
+        ),
+        JobStatus::Summarizing => (
+            if busy { "working" } else { "queued" },
+            "Đang tạo ghi chú (AI)".to_owned(),
+            None,
+        ),
         JobStatus::Done => ("done", "Hoàn tất".to_owned(), None),
         JobStatus::Failed { message, .. } => ("failed", format!("Lỗi: {message}"), None),
     };
@@ -69,13 +90,18 @@ fn row(root: &Path, meta: &MeetingMeta, id: &MeetingId, busy: bool) -> MeetingRo
         id: meta.id.clone(),
         title: meta.title.clone(),
         started_at: meta.started_at.to_rfc3339(),
-        duration_ms: meta.ended_at.map(|e| (e - meta.started_at).num_milliseconds()),
+        duration_ms: meta
+            .ended_at
+            .map(|e| (e - meta.started_at).num_milliseconds()),
         state,
         status_text,
         progress,
         has_note: meeting_file(root, id, FileKind::Note).exists(),
         has_transcript: meeting_file(root, id, FileKind::TranscriptTxt).exists(),
-        has_raw: root.join(id.as_str()).join(mr_ai::correct::RAW_TXT).exists(),
+        has_raw: root
+            .join(id.as_str())
+            .join(mr_ai::correct::RAW_TXT)
+            .exists(),
         has_audio: has_audio(root, id),
         can_rerun: !busy && !matches!(meta.status, JobStatus::Recording),
         meeting_type: meta.meeting_type,
@@ -90,10 +116,15 @@ pub(crate) fn parse_id(id: &str) -> Result<MeetingId, String> {
 
 /// All meetings, newest first.
 #[tauri::command]
-pub async fn list_meetings(shared: State<'_, Shared>, jobs: State<'_, JobQueue>) -> Result<Vec<MeetingRow>, String> {
+pub async fn list_meetings(
+    shared: State<'_, Shared>,
+    jobs: State<'_, JobQueue>,
+) -> Result<Vec<MeetingRow>, String> {
     let root = shared.meetings_root();
     let busy = jobs.busy();
-    let Ok(entries) = std::fs::read_dir(&root) else { return Ok(Vec::new()) };
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Ok(Vec::new());
+    };
     let mut rows: Vec<MeetingRow> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| MeetingId::parse(&e.file_name().to_string_lossy()).ok())
@@ -109,7 +140,11 @@ pub async fn list_meetings(shared: State<'_, Shared>, jobs: State<'_, JobQueue>)
 /// "note" → note.md, "transcript" → transcript.txt, "raw" → the transcript before AI
 /// proofreading. Empty string if not created yet.
 #[tauri::command]
-pub async fn read_meeting_text(shared: State<'_, Shared>, id: String, kind: String) -> Result<String, String> {
+pub async fn read_meeting_text(
+    shared: State<'_, Shared>,
+    id: String,
+    kind: String,
+) -> Result<String, String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
     let path = match kind.as_str() {
@@ -127,13 +162,18 @@ pub async fn read_meeting_text(shared: State<'_, Shared>, id: String, kind: Stri
     if kind == "note" {
         return Ok(text);
     }
-    let names = read_meta(&root, &id).map(|m| m.speaker_names).unwrap_or_default();
+    let names = read_meta(&root, &id)
+        .map(|m| m.speaker_names)
+        .unwrap_or_default();
     Ok(relabel_plain_text(&text, &names))
 }
 
 /// Opens the meeting folder (or the meetings root when `id` is None) in Finder.
 #[tauri::command]
-pub fn open_meeting_folder(shared: State<'_, Shared>, id: Option<String>) -> Result<(), String> {
+pub async fn open_meeting_folder(
+    shared: State<'_, Shared>,
+    id: Option<String>,
+) -> Result<(), String> {
     let root = shared.meetings_root();
     let path = match id {
         Some(id) => root.join(parse_id(&id)?.as_str()),
@@ -152,12 +192,21 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     let cmd = "explorer";
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let cmd = "xdg-open";
-    std::process::Command::new(cmd).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new(cmd)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Re-runs processing: `from` = "transcript" (whisper again, then note) or "note" (LLM only).
 #[tauri::command]
-pub async fn rerun_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String, from: String) -> Result<(), String> {
+pub async fn rerun_meeting(
+    shared: State<'_, Shared>,
+    jobs: State<'_, JobQueue>,
+    id: String,
+    from: String,
+) -> Result<(), String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
     if jobs.busy().as_deref() == Some(id.as_str()) {
@@ -170,8 +219,12 @@ pub async fn rerun_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>,
     meta.status = match from.as_str() {
         // Without audio, whisper would produce an empty transcript and overwrite the good one.
         "transcript" if has_audio(&root, &id) => JobStatus::Recorded,
-        "transcript" => return Err("file ghi âm đã bị xoá (quá 30 ngày), không tạo lại transcript được".into()),
-        "note" if meeting_file(&root, &id, FileKind::TranscriptTxt).exists() => JobStatus::Transcribed,
+        "transcript" => {
+            return Err("file ghi âm đã bị xoá (quá 30 ngày), không tạo lại transcript được".into())
+        }
+        "note" if meeting_file(&root, &id, FileKind::TranscriptTxt).exists() => {
+            JobStatus::Transcribed
+        }
         "note" => return Err("chưa có transcript".into()),
         _ => return Err("bước không hợp lệ".into()),
     };
@@ -183,11 +236,17 @@ pub async fn rerun_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>,
 
 /// Retries a failed meeting from the stage that failed.
 #[tauri::command]
-pub async fn retry_meeting(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String) -> Result<(), String> {
+pub async fn retry_meeting(
+    shared: State<'_, Shared>,
+    jobs: State<'_, JobQueue>,
+    id: String,
+) -> Result<(), String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
     let mut meta = read_meta(&root, &id)?;
-    let JobStatus::Failed { stage, .. } = meta.status else { return Err("cuộc họp không ở trạng thái lỗi".into()) };
+    let JobStatus::Failed { stage, .. } = meta.status else {
+        return Err("cuộc họp không ở trạng thái lỗi".into());
+    };
     meta.status = match stage {
         Stage::FinalizeRecording => JobStatus::Recording,
         Stage::Transcribing => JobStatus::Recorded,
@@ -220,12 +279,21 @@ pub async fn ai_status(
     dl: State<'_, Downloader>,
     settings: State<'_, SettingsStore>,
 ) -> Result<AiStatus, String> {
-    let models = app.path().app_data_dir().map_err(|e| e.to_string())?.join("models");
+    let models = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
     let llm = settings.get().llm_model;
-    let ollama_ready = OllamaClient::new(&llm, DEFAULT_PORT)
-        .ok()
-        .and_then(|c| c.is_ready().ok())
-        .unwrap_or(false);
+    let probe = llm.clone();
+    let ollama_ready = tauri::async_runtime::spawn_blocking(move || {
+        OllamaClient::new(&probe, DEFAULT_PORT)
+            .ok()
+            .and_then(|c| c.is_ready().ok())
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
     Ok(AiStatus {
         whisper_ready: locate(&models, &WHISPER_TURBO_Q5).is_ok(),
         vad_ready: locate(&models, &SILERO_VAD).is_ok(),
@@ -240,8 +308,16 @@ pub async fn ai_status(
 
 /// Downloads the missing speech models (only when the user clicks).
 #[tauri::command]
-pub fn download_models(app: AppHandle, shared: State<'_, Shared>, dl: State<'_, Downloader>) -> Result<(), String> {
-    let models = app.path().app_data_dir().map_err(|e| e.to_string())?.join("models");
+pub async fn download_models(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    dl: State<'_, Downloader>,
+) -> Result<(), String> {
+    let models = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
     let root = shared.meetings_root();
     let handle = app.clone();
     dl.start(models, move || {
@@ -261,7 +337,12 @@ pub fn get_autostart(app: AppHandle) -> bool {
 pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
-    if enabled { launcher.enable() } else { launcher.disable() }.map_err(|e| e.to_string())
+    if enabled {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -288,17 +369,31 @@ pub struct CatalogRow {
 
 /// Choices for the summary/proofreading model.
 #[tauri::command]
-pub async fn llm_models(settings: State<'_, SettingsStore>, puller: State<'_, LlmPuller>) -> Result<LlmModels, String> {
-    let client = OllamaClient::new(mr_ai::ollama::DEFAULT_MODEL, DEFAULT_PORT).map_err(|e| e.to_string())?;
+pub async fn llm_models(
+    settings: State<'_, SettingsStore>,
+    puller: State<'_, LlmPuller>,
+) -> Result<LlmModels, String> {
+    let client =
+        OllamaClient::new(mr_ai::ollama::DEFAULT_MODEL, DEFAULT_PORT).map_err(|e| e.to_string())?;
     // blocking socket call: keep it off the async workers so a stalled server cannot starve them
     let installed = tauri::async_runtime::spawn_blocking(move || client.installed_models())
         .await
         .map_err(|e| e.to_string())?;
     let ollama_running = installed.is_ok();
     let installed = installed.unwrap_or_default();
-    let has = |name: &str| installed.iter().any(|m| m == name || *m == format!("{name}:latest"));
+    let has = |name: &str| {
+        installed
+            .iter()
+            .any(|m| m == name || *m == format!("{name}:latest"))
+    };
     Ok(LlmModels {
-        catalog: LLM_CATALOG.iter().map(|c| CatalogRow { choice: *c, installed: has(c.name) }).collect(),
+        catalog: LLM_CATALOG
+            .iter()
+            .map(|c| CatalogRow {
+                choice: *c,
+                installed: has(c.name),
+            })
+            .collect(),
         other_installed: installed
             .iter()
             .filter(|m| !LLM_CATALOG.iter().any(|c| c.name == m.as_str()))
@@ -346,7 +441,8 @@ pub async fn delete_llm_model(
     settings: State<'_, SettingsStore>,
     name: String,
 ) -> Result<(), String> {
-    let client = OllamaClient::new(&name, DEFAULT_PORT).map_err(|_| "tên model không hợp lệ".to_owned())?;
+    let client =
+        OllamaClient::new(&name, DEFAULT_PORT).map_err(|_| "tên model không hợp lệ".to_owned())?;
     if puller.progress().is_some() {
         return Err("đang tải model, đợi tải xong rồi xoá".into());
     }
@@ -355,11 +451,15 @@ pub async fn delete_llm_model(
     }
     tauri::async_runtime::spawn_blocking(move || {
         // only a model the server lists as installed (and local) can be removed
-        let installed = client.installed_models().map_err(|_| "Ollama chưa chạy".to_owned())?;
+        let installed = client
+            .installed_models()
+            .map_err(|_| "Ollama chưa chạy".to_owned())?;
         if !installed.iter().any(|m| m == &name) {
             return Err("model chưa được cài".to_owned());
         }
-        client.delete().map_err(|e| format!("không xoá được model: {e}"))
+        client
+            .delete()
+            .map_err(|e| format!("không xoá được model: {e}"))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -386,14 +486,23 @@ fn editable(root: &Path, id: &MeetingId, jobs: &JobQueue) -> Result<(), String> 
 
 /// Saves the note edited by the user (Markdown).
 #[tauri::command]
-pub async fn save_note(shared: State<'_, Shared>, jobs: State<'_, JobQueue>, id: String, text: String) -> Result<(), String> {
+pub async fn save_note(
+    shared: State<'_, Shared>,
+    jobs: State<'_, JobQueue>,
+    id: String,
+    text: String,
+) -> Result<(), String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
     editable(&root, &id, &jobs)?;
     if text.len() > MAX_EDIT_BYTES {
         return Err("ghi chú quá dài".into());
     }
-    let text = if text.ends_with('\n') { text } else { format!("{text}\n") };
+    let text = if text.ends_with('\n') {
+        text
+    } else {
+        format!("{text}\n")
+    };
     write_text_atomic(&meeting_file(&root, &id, FileKind::Note), &text)
 }
 
@@ -408,11 +517,16 @@ pub struct TranscriptLine {
 
 /// The transcript as lines (speaker and time fixed, text editable).
 #[tauri::command]
-pub async fn get_transcript_lines(shared: State<'_, Shared>, id: String) -> Result<Vec<TranscriptLine>, String> {
+pub async fn get_transcript_lines(
+    shared: State<'_, Shared>,
+    id: String,
+) -> Result<Vec<TranscriptLine>, String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
     let segments = read_segments(&root.join(id.as_str()))?;
-    let names = read_meta(&root, &id).map(|m| m.speaker_names).unwrap_or_default();
+    let names = read_meta(&root, &id)
+        .map(|m| m.speaker_names)
+        .unwrap_or_default();
     Ok(segments
         .into_iter()
         .map(|s| TranscriptLine {
@@ -462,13 +576,18 @@ fn apply_line_edits(segments: Vec<Segment>, texts: Vec<String>) -> Result<Vec<Se
     let mut out = Vec::with_capacity(segments.len());
     for (mut seg, text) in segments.into_iter().zip(texts) {
         // one line per segment: line breaks and control characters become spaces
-        let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let clean: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
         let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
         if clean.is_empty() {
             continue;
         }
         if clean.chars().count() > MAX_LINE_CHARS {
-            return Err(format!("một câu dài quá {MAX_LINE_CHARS} ký tự, hãy tách bớt"));
+            return Err(format!(
+                "một câu dài quá {MAX_LINE_CHARS} ký tự, hãy tách bớt"
+            ));
         }
         seg.text = clean;
         out.push(seg);
@@ -479,8 +598,14 @@ fn apply_line_edits(segments: Vec<Segment>, texts: Vec<String>) -> Result<Vec<Se
 pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     // unique name, created fresh: never follows a file or link planted at a fixed temp path
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
     let result = std::fs::OpenOptions::new()
         .write(true)
@@ -501,17 +626,43 @@ mod tests {
     use mr_core::transcript::Speaker;
 
     fn seg(speaker: Speaker, start_ms: u64, text: &str) -> Segment {
-        Segment { speaker, start_ms, end_ms: start_ms + 1000, text: text.into() }
+        Segment {
+            speaker,
+            start_ms,
+            end_ms: start_ms + 1000,
+            text: text.into(),
+        }
     }
 
     #[test]
     fn line_edits_keep_speakers_and_times() {
-        let segs = vec![seg(Speaker::Me, 0, "xin chao"), seg(Speaker::Others, 2000, "ok"), seg(Speaker::Me, 4000, "bye")];
-        let out = apply_line_edits(segs, vec!["Xin chào\nmọi người ".into(), "  ".into(), "Tạm biệt\u{7}!".into()]).unwrap();
+        let segs = vec![
+            seg(Speaker::Me, 0, "xin chao"),
+            seg(Speaker::Others, 2000, "ok"),
+            seg(Speaker::Me, 4000, "bye"),
+        ];
+        let out = apply_line_edits(
+            segs,
+            vec![
+                "Xin chào\nmọi người ".into(),
+                "  ".into(),
+                "Tạm biệt\u{7}!".into(),
+            ],
+        )
+        .unwrap();
         assert_eq!(out.len(), 2);
-        assert_eq!((out[0].speaker, out[0].start_ms, out[0].text.as_str()), (Speaker::Me, 0, "Xin chào mọi người"));
-        assert_eq!((out[1].start_ms, out[1].text.as_str()), (4000, "Tạm biệt !"));
-        let too_long = apply_line_edits(vec![seg(Speaker::Me, 0, "a")], vec!["x".repeat(MAX_LINE_CHARS + 1)]);
+        assert_eq!(
+            (out[0].speaker, out[0].start_ms, out[0].text.as_str()),
+            (Speaker::Me, 0, "Xin chào mọi người")
+        );
+        assert_eq!(
+            (out[1].start_ms, out[1].text.as_str()),
+            (4000, "Tạm biệt !")
+        );
+        let too_long = apply_line_edits(
+            vec![seg(Speaker::Me, 0, "a")],
+            vec!["x".repeat(MAX_LINE_CHARS + 1)],
+        );
         assert!(too_long.is_err());
     }
 

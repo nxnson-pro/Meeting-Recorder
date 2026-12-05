@@ -60,7 +60,11 @@ pub fn sha256_hex(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Errors unless the file's SHA-256 equals the pinned value.
@@ -99,17 +103,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("abc.bin");
         std::fs::write(&p, b"abd").unwrap();
-        assert!(matches!(verify_sha256(&p, &ABC), Err(AiError::ModelChecksum(_))));
+        assert!(matches!(
+            verify_sha256(&p, &ABC),
+            Err(AiError::ModelChecksum(_))
+        ));
     }
 
     #[test]
     fn locate_checks_presence_and_size() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(matches!(locate(dir.path(), &ABC), Err(AiError::ModelMissing(_))));
+        assert!(matches!(
+            locate(dir.path(), &ABC),
+            Err(AiError::ModelMissing(_))
+        ));
         std::fs::write(dir.path().join("abc.bin"), b"ab").unwrap();
-        assert!(matches!(locate(dir.path(), &ABC), Err(AiError::ModelChecksum(_))));
+        assert!(matches!(
+            locate(dir.path(), &ABC),
+            Err(AiError::ModelChecksum(_))
+        ));
         std::fs::write(dir.path().join("abc.bin"), b"abc").unwrap();
-        assert_eq!(locate(dir.path(), &ABC).unwrap(), dir.path().join("abc.bin"));
+        assert_eq!(
+            locate(dir.path(), &ABC).unwrap(),
+            dir.path().join("abc.bin")
+        );
     }
 
     #[test]

@@ -87,7 +87,10 @@ pub struct MapResult {
     #[serde(deserialize_with = "crate::lenient::list")]
     pub chu_de: Vec<String>,
     /// Items of the template's extra section (see `template::MeetingType`).
-    #[serde(deserialize_with = "crate::lenient::list", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        deserialize_with = "crate::lenient::list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub muc_rieng: Vec<String>,
 }
 

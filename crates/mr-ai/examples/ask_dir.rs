@@ -11,7 +11,12 @@ fn main() {
     client.ensure_local_model().expect("local model");
     let t = std::time::Instant::now();
     match mr_ai::qa::ask(&note, &transcript, &args[2], &mut client) {
-        Ok(a) => println!("{:?}\n{}\ntimes: {:?}", t.elapsed(), a.tra_loi, a.moc_thoi_gian),
+        Ok(a) => println!(
+            "{:?}\n{}\ntimes: {:?}",
+            t.elapsed(),
+            a.tra_loi,
+            a.moc_thoi_gian
+        ),
         Err(e) => println!("error: {e}"),
     }
 }

@@ -63,7 +63,10 @@ pub fn render_digest(monday: NaiveDate, meetings: &[DigestMeeting]) -> String {
         out.push_str("_Không có cuộc họp nào đã xử lý xong trong tuần này._\n");
         return out;
     }
-    out.push_str(&format!("{} cuộc họp.\n\n## Các cuộc họp\n\n", sorted.len()));
+    out.push_str(&format!(
+        "{} cuộc họp.\n\n## Các cuộc họp\n\n",
+        sorted.len()
+    ));
     for m in &sorted {
         let title = escape_md_inline(m.title.trim());
         let gist = gist(&m.note);
@@ -71,7 +74,11 @@ pub fn render_digest(monday: NaiveDate, meetings: &[DigestMeeting]) -> String {
             "- **{} {}** — {title}{}\n",
             weekday_vi(m.started_at.weekday()),
             m.started_at.format("%d/%m %H:%M"),
-            if gist.is_empty() { String::new() } else { format!(": {gist}") }
+            if gist.is_empty() {
+                String::new()
+            } else {
+                format!(": {gist}")
+            }
         ));
     }
     let tag = |m: &DigestMeeting| format!(" _({})_", escape_md_inline(m.title.trim()));
@@ -91,8 +98,16 @@ pub fn render_digest(monday: NaiveDate, meetings: &[DigestMeeting]) -> String {
             questions.push_str(&format!("- {q}{}\n", tag(m)));
         }
     }
-    for (heading, body) in [("Quyết định", decisions), ("Việc cần làm", actions), ("Câu hỏi còn mở", questions)] {
-        let body = if body.is_empty() { "_Không có._\n".to_owned() } else { body };
+    for (heading, body) in [
+        ("Quyết định", decisions),
+        ("Việc cần làm", actions),
+        ("Câu hỏi còn mở", questions),
+    ] {
+        let body = if body.is_empty() {
+            "_Không có._\n".to_owned()
+        } else {
+            body
+        };
         out.push_str(&format!("\n## {heading}\n\n{body}"));
     }
     out
@@ -128,12 +143,21 @@ mod tests {
             note: "# y\n\n## Tóm tắt\n\n_Không có._\n".into(),
         };
         let md = render_digest(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(), &[a, b]);
-        assert!(md.starts_with("# Tổng hợp tuần 49/2026 (30/11 – 06/12/2026)"), "{md}");
+        assert!(
+            md.starts_with("# Tổng hợp tuần 49/2026 (30/11 – 06/12/2026)"),
+            "{md}"
+        );
         let standup = md.find("Standup").unwrap();
         let review = md.find("Sprint \\*review\\*: Chốt release.").unwrap();
         assert!(standup < review, "{md}");
-        assert!(md.contains("- Release thứ Sáu _(Sprint \\*review\\*)_"), "{md}");
-        assert!(md.contains("- [ ] Viết note — @An _(Sprint \\*review\\*)_"), "{md}");
+        assert!(
+            md.contains("- Release thứ Sáu _(Sprint \\*review\\*)_"),
+            "{md}"
+        );
+        assert!(
+            md.contains("- [ ] Viết note — @An _(Sprint \\*review\\*)_"),
+            "{md}"
+        );
         assert!(md.contains("## Câu hỏi còn mở\n\n_Không có._"), "{md}");
     }
 

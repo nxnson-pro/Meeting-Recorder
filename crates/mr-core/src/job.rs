@@ -131,10 +131,16 @@ impl MeetingMeta {
             return Err(CoreError::InvalidMeta("sync offset out of range"));
         }
         let names = &self.speaker_names;
-        if clean_speaker_name(&names.me) != names.me || clean_speaker_name(&names.others) != names.others {
+        if clean_speaker_name(&names.me) != names.me
+            || clean_speaker_name(&names.others) != names.others
+        {
             return Err(CoreError::InvalidMeta("speaker name is not clean"));
         }
-        if self.source_app.as_ref().is_some_and(|a| a.len() > 64 || a.chars().any(char::is_control)) {
+        if self
+            .source_app
+            .as_ref()
+            .is_some_and(|a| a.len() > 64 || a.chars().any(char::is_control))
+        {
             return Err(CoreError::InvalidMeta("source app is invalid"));
         }
         if self.ended_at.is_some_and(|end| end < self.started_at) {

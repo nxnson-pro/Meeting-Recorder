@@ -24,8 +24,16 @@ pub fn clean_name(s: &str) -> String {
 }
 
 fn clean_title(s: &str) -> String {
-    let flat: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE_CHARS).collect()
+    let flat: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    flat.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_TITLE_CHARS)
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,7 +73,10 @@ pub async fn set_meeting_info(
             meta.meeting_type = t;
         }
         if let Some(n) = patch.speaker_names {
-            meta.speaker_names = SpeakerNames { me: clean_name(&n.me), others: clean_name(&n.others) };
+            meta.speaker_names = SpeakerNames {
+                me: clean_name(&n.me),
+                others: clean_name(&n.others),
+            };
         }
         Ok(())
     })?;
@@ -73,9 +84,16 @@ pub async fn set_meeting_info(
 }
 
 /// Rewrites the `# title` line and the participants line of note.md, if it exists.
-fn update_note_header(root: &Path, id: &MeetingId, title: &str, names: &SpeakerNames) -> Result<(), String> {
+fn update_note_header(
+    root: &Path,
+    id: &MeetingId,
+    title: &str,
+    names: &SpeakerNames,
+) -> Result<(), String> {
     let path = meeting_file(root, id, FileKind::Note);
-    let Ok(note) = std::fs::read_to_string(&path) else { return Ok(()) };
+    let Ok(note) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
     let updated = note_with_header(&note, title, names);
     if updated == note {
         return Ok(());
@@ -115,16 +133,25 @@ mod tests {
     #[test]
     fn header_lines_are_replaced_once_and_escaped() {
         let note = "# Cuộc họp Zoom\n\n- **Thời gian:** x\n- **Thành phần:** Tôi, Người khác\n\n## Tóm tắt\n\n# không phải tiêu đề\n";
-        let names = SpeakerNames { me: "Sơn".into(), others: "Khách *VIP*".into() };
+        let names = SpeakerNames {
+            me: "Sơn".into(),
+            others: "Khách *VIP*".into(),
+        };
         let out = note_with_header(note, "Họp #1", &names);
         assert!(out.starts_with("# Họp \\#1\n"), "{out}");
-        assert!(out.contains("- **Thành phần:** Sơn, Khách \\*VIP\\*\n"), "{out}");
+        assert!(
+            out.contains("- **Thành phần:** Sơn, Khách \\*VIP\\*\n"),
+            "{out}"
+        );
         assert!(out.ends_with("# không phải tiêu đề\n"));
     }
 
     #[test]
     fn titles_are_flattened_and_capped() {
         assert_eq!(clean_title(" a\n b\t"), "a b");
-        assert_eq!(clean_title(&"x".repeat(500)).chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(
+            clean_title(&"x".repeat(500)).chars().count(),
+            MAX_TITLE_CHARS
+        );
     }
 }

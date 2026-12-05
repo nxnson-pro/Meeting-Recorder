@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use chrono::Local;
 use mr_audio::{AudioSource, MicSource, Recorder};
-use mr_core::transcript::{clean_speaker_name, SpeakerNames};
 use mr_core::detection::RecordingOrigin;
 use mr_core::job::{JobStatus, MeetingMeta, CURRENT_SCHEMA_VERSION};
 use mr_core::meeting_id::{meeting_file, FileKind, MeetingId};
 use mr_core::storage_layout::{meeting_dir_name, unique_dir_name};
+use mr_core::transcript::{clean_speaker_name, SpeakerNames};
 use mr_platform::{app_activity, system_audio_signature, SystemAudioSource, TapMode};
 
 /// Track order in the recorder.
@@ -39,7 +39,11 @@ struct DeviceWatch {
 
 impl DeviceWatch {
     fn new(current: Option<String>) -> Self {
-        Self { current, candidate: None, seen: 0 }
+        Self {
+            current,
+            candidate: None,
+            seen: 0,
+        }
     }
 
     /// Feeds the signature polled now; returns it once a different one has been stable.
@@ -73,10 +77,17 @@ impl DeviceWatch {
 /// Switches a track to the current device when its device changed (headset plugged in or
 /// out, Teams moved to another speaker, Teams restarted its audio process). Returns
 /// messages for the user.
-pub fn follow_devices(active: &mut ActiveRecording, mic_now: Option<String>, system_now: Option<String>) -> Vec<String> {
+pub fn follow_devices(
+    active: &mut ActiveRecording,
+    mic_now: Option<String>,
+    system_now: Option<String>,
+) -> Vec<String> {
     let mut messages = Vec::new();
     if let Some(sig) = active.mic_device.poll(mic_now) {
-        match active.recorder.swap_track(MIC_TRACK, Box::new(MicSource::default_device())) {
+        match active
+            .recorder
+            .swap_track(MIC_TRACK, Box::new(MicSource::default_device()))
+        {
             Ok(_) => {
                 messages.push(format!("Micro: {sig}"));
                 active.mic_device.current = Some(sig);
@@ -85,7 +96,10 @@ pub fn follow_devices(active: &mut ActiveRecording, mic_now: Option<String>, sys
         }
     }
     if let Some(sig) = active.system_device.poll(system_now) {
-        match active.recorder.swap_track(SYSTEM_TRACK, Box::new(SystemAudioSource::new(active.mode))) {
+        match active
+            .recorder
+            .swap_track(SYSTEM_TRACK, Box::new(SystemAudioSource::new(active.mode)))
+        {
             Ok(_) => {
                 messages.push("Âm thanh cuộc họp: đã theo thiết bị phát mới".to_owned());
                 active.system_device.current = Some(sig);
@@ -119,7 +133,8 @@ pub fn start(
     };
     let title = title.as_str();
     let base = meeting_dir_name(&started_at, title);
-    let name = unique_dir_name(&base, |n| root.join(n).exists()).ok_or("quá nhiều cuộc họp trùng tên")?;
+    let name =
+        unique_dir_name(&base, |n| root.join(n).exists()).ok_or("quá nhiều cuộc họp trùng tên")?;
     let id = MeetingId::parse(&name).map_err(|e| e.to_string())?;
     let dir = root.join(id.as_str());
     // create_dir (not _all): fails if it appeared in the meantime instead of reusing it.
@@ -138,7 +153,10 @@ pub fn start(
         whisper_model: None,
         llm_model: None,
         meeting_type: Default::default(),
-        speaker_names: SpeakerNames { me: clean_speaker_name(my_name), others: String::new() },
+        speaker_names: SpeakerNames {
+            me: clean_speaker_name(my_name),
+            others: String::new(),
+        },
         source_app: (mode != TapMode::SystemExceptSelf).then(|| mode.label().to_owned()),
     };
     write_meta(root, &id, &meta)?;
@@ -146,8 +164,14 @@ pub fn start(
     let mic_device = DeviceWatch::new(MicSource::default_input_name());
     let system_device = DeviceWatch::new(system_audio_signature(mode));
     let tracks: Vec<(Box<dyn AudioSource>, PathBuf)> = vec![
-        (Box::new(MicSource::default_device()), meeting_file(root, &id, FileKind::Mic)),
-        (Box::new(SystemAudioSource::new(mode)), meeting_file(root, &id, FileKind::System)),
+        (
+            Box::new(MicSource::default_device()),
+            meeting_file(root, &id, FileKind::Mic),
+        ),
+        (
+            Box::new(SystemAudioSource::new(mode)),
+            meeting_file(root, &id, FileKind::System),
+        ),
     ];
     let recorder = match Recorder::start(tracks) {
         Ok(r) => r,
@@ -158,12 +182,25 @@ pub fn start(
             return Err(format!("không bắt đầu ghi được: {e}"));
         }
     };
-    Ok(ActiveRecording { recorder, meta, dir, started: Instant::now(), mode, mic_device, system_device })
+    Ok(ActiveRecording {
+        recorder,
+        meta,
+        dir,
+        started: Instant::now(),
+        mode,
+        mic_device,
+        system_device,
+    })
 }
 
 /// Stops both tracks, finalizes the WAVs and marks meta.json as Recorded.
 pub fn stop(root: &Path, active: ActiveRecording) -> Result<PathBuf, String> {
-    let ActiveRecording { recorder, mut meta, dir, .. } = active;
+    let ActiveRecording {
+        recorder,
+        mut meta,
+        dir,
+        ..
+    } = active;
     let result = recorder.stop();
     meta.ended_at = Some(Local::now().fixed_offset());
     match &result {
@@ -204,7 +241,11 @@ pub fn write_meta(root: &Path, id: &MeetingId, meta: &MeetingMeta) -> Result<(),
 }
 
 /// Changes the user-editable fields (under the same lock as [`write_meta`]).
-pub fn update_meta_info(root: &Path, id: &MeetingId, change: impl FnOnce(&mut MeetingMeta) -> Result<(), String>) -> Result<MeetingMeta, String> {
+pub fn update_meta_info(
+    root: &Path,
+    id: &MeetingId,
+    change: impl FnOnce(&mut MeetingMeta) -> Result<(), String>,
+) -> Result<MeetingMeta, String> {
     let _guard = META_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut meta = read_meta(root, id)?;
     change(&mut meta)?;

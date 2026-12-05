@@ -1,4 +1,4 @@
-//! Audio capture pipeline for Meeting Recorder.
+//! Audio capture pipeline for MeeRe.
 //!
 //! Data flow per track:
 //! `AudioSource` (real-time thread) -> [`CaptureSink`] (lock-free ring, no alloc)

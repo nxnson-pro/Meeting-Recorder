@@ -31,7 +31,12 @@ pub enum TapMode {
 
 impl TapMode {
     /// Meeting apps the detector can watch, in priority order when several use the mic.
-    pub const MEETING_APPS: [TapMode; 4] = [TapMode::Teams, TapMode::Zoom, TapMode::Zalo, TapMode::Browser];
+    pub const MEETING_APPS: [TapMode; 4] = [
+        TapMode::Teams,
+        TapMode::Zoom,
+        TapMode::Zalo,
+        TapMode::Browser,
+    ];
 
     /// Name shown to the user ("Phát hiện cuộc họp {label}", meeting title).
     pub fn label(self) -> &'static str {
@@ -56,7 +61,10 @@ pub fn pick_meeting_app(
         .filter(|m| watched.contains(m))
         .map(|&m| (m, activity(m)))
         .collect();
-    all.iter().find(|(_, a)| a.running && a.input_active).or_else(|| all.iter().find(|(_, a)| a.running)).copied()
+    all.iter()
+        .find(|(_, a)| a.running && a.input_active)
+        .or_else(|| all.iter().find(|(_, a)| a.running))
+        .copied()
 }
 
 /// Native format of a tapped stream (interleaved f32).
@@ -82,7 +90,11 @@ mod tests {
     use super::*;
 
     fn act(running: bool, input: bool) -> AppActivity {
-        AppActivity { running, input_active: input, output_active: false }
+        AppActivity {
+            running,
+            input_active: input,
+            output_active: false,
+        }
     }
 
     #[test]
