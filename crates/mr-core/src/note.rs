@@ -73,6 +73,32 @@ pub fn format_duration(ms: Millis) -> String {
 }
 
 /// Renders the note as Markdown.
+/// Longest title made from a topic, in characters.
+pub const MAX_AUTO_TITLE_CHARS: usize = 80;
+
+/// A meeting title made from the note's first main topic: one line, no list marker or
+/// final full stop, first letter upper-case, cut at a word boundary (with "…") when long.
+/// `None` when nothing usable is left.
+pub fn title_from_topic(topic: &str) -> Option<String> {
+    let flat = topic.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = flat
+        .trim_start_matches(['-', '*', '•', '#', ' '])
+        .trim_end_matches(['.', ';', ':', ' '])
+        .trim();
+    if t.chars().count() < 3 || t.chars().any(char::is_control) {
+        return None;
+    }
+    let mut chars = t.chars();
+    let first = chars.next()?;
+    let t: String = first.to_uppercase().chain(chars).collect();
+    if t.chars().count() <= MAX_AUTO_TITLE_CHARS {
+        return Some(t);
+    }
+    let cut: String = t.chars().take(MAX_AUTO_TITLE_CHARS - 1).collect();
+    let cut = cut.rsplit_once(' ').map(|(head, _)| head).unwrap_or(&cut);
+    Some(format!("{}…", cut.trim_end_matches([',', ' '])))
+}
+
 pub fn render_note(note: &MeetingNote) -> String {
     let s = &note.summary;
     let title = one_line(&note.title);
@@ -291,6 +317,23 @@ pub fn action_checklist(md: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_from_topic_cleans_and_caps() {
+        assert_eq!(
+            title_from_topic("- kế hoạch sprint 49.").as_deref(),
+            Some("Kế hoạch sprint 49")
+        );
+        assert_eq!(
+            title_from_topic("  đánh giá\n  nhà cung cấp  ").as_deref(),
+            Some("Đánh giá nhà cung cấp")
+        );
+        assert_eq!(title_from_topic(" . "), None);
+        let long = "thảo luận ".repeat(20);
+        let t = title_from_topic(&long).unwrap();
+        assert!(t.chars().count() <= MAX_AUTO_TITLE_CHARS && t.ends_with('…'));
+        assert!(!t.contains("  "));
+    }
     use crate::mapreduce::ActionItem;
     use chrono::TimeZone;
 

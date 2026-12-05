@@ -163,3 +163,37 @@ input[type="text"], input:not([type]), select { font: inherit; padding: 5px 8px;
   background: #6a5cff;
   transition: width 0.3s;
 }
+
+/* Inline rename of a meeting title */
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.icon-button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.45;
+  font-size: 15px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.icon-button:hover,
+.icon-button:focus-visible {
+  opacity: 1;
+  background: rgba(127, 127, 127, 0.18);
+}
+.rename {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.rename input {
+  font-size: 18px;
+  font-weight: 600;
+  min-width: 280px;
+  flex: 1;
+}

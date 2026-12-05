@@ -55,11 +55,14 @@ pub async fn set_meeting_info(
 ) -> Result<(), String> {
     let id = parse_id(&id)?;
     let root = shared.meetings_root();
-    if jobs.busy().as_deref() == Some(id.as_str()) {
+    // a new title is fine at any time (the note job picks it up); template and speaker
+    // names change what the job writes, so they wait until it is done
+    let title_only = patch.meeting_type.is_none() && patch.speaker_names.is_none();
+    if !title_only && jobs.busy().as_deref() == Some(id.as_str()) {
         return Err("cuộc họp đang được xử lý, đợi xong rồi sửa".into());
     }
     let meta = update_meta_info(&root, &id, |meta| {
-        if matches!(meta.status, JobStatus::Recording) {
+        if !title_only && matches!(meta.status, JobStatus::Recording) {
             return Err("cuộc họp đang ghi âm".into());
         }
         if let Some(t) = patch.title {
@@ -81,6 +84,22 @@ pub async fn set_meeting_info(
         Ok(())
     })?;
     update_note_header(&root, &id, &meta.title, &meta.speaker_names)
+}
+
+/// After a note is written: gives a still-default title the name of the main topic, then
+/// makes the note's header match meta.json. Returns the title now in use.
+pub fn after_note(root: &Path, id: &MeetingId, topic: Option<&str>) -> Result<String, String> {
+    let auto = topic.and_then(mr_core::note::title_from_topic);
+    let meta = update_meta_info(root, id, |meta| {
+        if let Some(t) = &auto {
+            if crate::recording::is_default_title(&meta.title) {
+                meta.title = clean_title(t);
+            }
+        }
+        Ok(())
+    })?;
+    update_note_header(root, id, &meta.title, &meta.speaker_names)?;
+    Ok(meta.title)
 }
 
 /// Rewrites the `# title` line and the participants line of note.md, if it exists.
@@ -129,6 +148,63 @@ fn note_with_header(note: &str, title: &str, names: &SpeakerNames) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mr_core::detection::RecordingOrigin;
+    use mr_core::job::{MeetingMeta, CURRENT_SCHEMA_VERSION};
+
+    fn meeting(root: &Path, title: &str) -> MeetingId {
+        let id = MeetingId::parse("2026-12-05_090000_ghi-am").unwrap();
+        std::fs::create_dir_all(root.join(id.as_str())).unwrap();
+        let now = chrono::Local::now().fixed_offset();
+        let meta = MeetingMeta {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            id: id.as_str().to_owned(),
+            title: title.into(),
+            started_at: now,
+            ended_at: Some(now),
+            origin: RecordingOrigin::Manual,
+            sync_offset_ms: 0,
+            status: JobStatus::Done,
+            attempts: 0,
+            whisper_model: None,
+            llm_model: None,
+            meeting_type: Default::default(),
+            speaker_names: Default::default(),
+            source_app: None,
+        };
+        crate::recording::write_meta(root, &id, &meta).unwrap();
+        std::fs::write(
+            meeting_file(root, &id, FileKind::Note),
+            format!("# {title}\n\nNội dung\n"),
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn default_title_takes_the_topic_and_note_header_follows() {
+        let d = tempfile::tempdir().unwrap();
+        let id = meeting(d.path(), "Ghi âm");
+        assert_eq!(
+            after_note(d.path(), &id, Some("kế hoạch sprint 49.")).unwrap(),
+            "Kế hoạch sprint 49"
+        );
+        let note = std::fs::read_to_string(meeting_file(d.path(), &id, FileKind::Note)).unwrap();
+        assert!(note.starts_with("# Kế hoạch sprint 49\n"));
+    }
+
+    #[test]
+    fn a_title_the_user_chose_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let id = meeting(d.path(), "Họp với khách ABC");
+        assert_eq!(
+            after_note(d.path(), &id, Some("báo giá")).unwrap(),
+            "Họp với khách ABC"
+        );
+        assert!(crate::recording::is_default_title("Cuộc họp Teams"));
+        assert!(!crate::recording::is_default_title(
+            "Cuộc họp Teams tuần 49"
+        ));
+    }
 
     #[test]
     fn header_lines_are_replaced_once_and_escaped() {

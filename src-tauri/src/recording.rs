@@ -126,11 +126,7 @@ pub fn start(
         Some(app) if matches!(app_activity(app), Ok(a) if a.running) => app,
         _ => TapMode::SystemExceptSelf,
     };
-    let title = match (origin, mode) {
-        (RecordingOrigin::Auto, TapMode::SystemExceptSelf) => "Cuộc họp".to_owned(),
-        (RecordingOrigin::Auto, app) => format!("Cuộc họp {}", app.label()),
-        (RecordingOrigin::Manual, _) => "Ghi âm".to_owned(),
-    };
+    let title = default_title(origin, mode);
     let title = title.as_str();
     let base = meeting_dir_name(&started_at, title);
     let name =
@@ -238,6 +234,24 @@ pub fn write_meta(root: &Path, id: &MeetingId, meta: &MeetingMeta) -> Result<(),
         meta.speaker_names = disk.speaker_names;
     }
     write_meta_file(root, id, &meta)
+}
+
+/// Title a new recording gets until the user (or the AI note) names it.
+pub fn default_title(origin: RecordingOrigin, mode: TapMode) -> String {
+    match (origin, mode) {
+        (RecordingOrigin::Auto, TapMode::SystemExceptSelf) => "Cuộc họp".to_owned(),
+        (RecordingOrigin::Auto, app) => format!("Cuộc họp {}", app.label()),
+        (RecordingOrigin::Manual, _) => "Ghi âm".to_owned(),
+    }
+}
+
+/// True for a title the app gave by default (never one the user typed).
+pub fn is_default_title(title: &str) -> bool {
+    title == "Ghi âm"
+        || title == "Cuộc họp"
+        || TapMode::MEETING_APPS
+            .iter()
+            .any(|m| title == default_title(RecordingOrigin::Auto, *m))
 }
 
 /// Changes the user-editable fields (under the same lock as [`write_meta`]).

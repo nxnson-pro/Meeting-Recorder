@@ -269,8 +269,14 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
     meta.status = JobStatus::Summarizing;
     let _ = write_meta(root, id, meta);
 
+    // the user may have renamed the meeting (or its speakers) since the job started
+    if let Ok(disk) = read_meta(root, id) {
+        meta.title = disk.title;
+        meta.meeting_type = disk.meeting_type;
+        meta.speaker_names = disk.speaker_names;
+    }
     let settings = app.state::<SettingsStore>().get();
-    let result = (|| -> mr_ai::Result<String> {
+    let result = (|| -> mr_ai::Result<(String, Option<String>)> {
         let mut client = OllamaClient::new(&settings.llm_model, DEFAULT_PORT)?;
         ensure_ollama(&client)?;
         let dir = root.join(id.as_str());
@@ -296,12 +302,18 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
                 speakers: meta.speaker_names.clone(),
             },
         };
-        summarize_meeting(&dir, note, &mut client, &mut |_, _| {})?;
-        Ok(client.model_name().to_owned())
+        let note = summarize_meeting(&dir, note, &mut client, &mut |_, _| {})?;
+        let topic = note.summary.chu_de.first().cloned();
+        Ok((client.model_name().to_owned(), topic))
     })();
 
     match result {
-        Ok(model) => {
+        Ok((model, topic)) => {
+            // name a still-default title after the main topic; keep the note header in step
+            // with a rename made while the note was being written
+            if let Ok(title) = crate::meeting_info::after_note(root, id, topic.as_deref()) {
+                meta.title = title;
+            }
             meta.status = JobStatus::Done;
             meta.attempts = 0;
             meta.llm_model = Some(model);

@@ -160,12 +160,65 @@ export function MeetingDetail({
     act("rerun_meeting", { from });
   };
   const [infoOpen, setInfoOpen] = useState(false);
+  // inline rename of the title (allowed at any time, even while recording)
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameSaving, setRenameSaving] = useState(false);
+  const saveTitle = () => {
+    const title = (renaming ?? "").trim();
+    if (!title || title === meeting.title) {
+      setRenaming(null);
+      return;
+    }
+    setRenameSaving(true);
+    invoke("set_meeting_info", { id: meeting.id, patch: { title } })
+      .then(() => {
+        setRenaming(null);
+        setLoadCount((n) => n + 1); // the note's title line changed too
+        onChanged();
+      })
+      .catch((e) => onError(String(e)))
+      .finally(() => setRenameSaving(false));
+  };
 
   return (
     <div className="detail">
       <header className="detail-header">
         <div>
-          <h1>{meeting.title}</h1>
+          {renaming == null ? (
+            <h1 className="title-row" onDoubleClick={() => setRenaming(meeting.title)}>
+              {meeting.title}
+              <button
+                className="icon-button"
+                title="Đổi tên"
+                aria-label="Đổi tên cuộc họp"
+                onClick={() => setRenaming(meeting.title)}
+              >
+                ✎
+              </button>
+            </h1>
+          ) : (
+            <div className="rename">
+              <input
+                autoFocus
+                value={renaming}
+                maxLength={120}
+                aria-label="Tên cuộc họp"
+                disabled={renameSaving}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => setRenaming(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveTitle();
+                  if (e.key === "Escape") setRenaming(null);
+                }}
+              />
+              <button className="primary" disabled={renameSaving || renaming.trim() === ""} onClick={saveTitle}>
+                {renameSaving ? "Đang lưu…" : "Lưu"}
+              </button>
+              <button className="secondary" disabled={renameSaving} onClick={() => setRenaming(null)}>
+                Huỷ
+              </button>
+            </div>
+          )}
           <div className="meeting-meta">
             {formatDate(meeting.startedAt)} {meeting.durationMs != null && `· ${formatDuration(meeting.durationMs)}`} ·{" "}
             {meeting.statusText}
