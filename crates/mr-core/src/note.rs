@@ -161,13 +161,31 @@ fn topic_details(topics: &[crate::mapreduce::TopicNotes]) -> Option<String> {
     let parts: Vec<String> = topics
         .iter()
         .filter_map(|t| {
-            let points = bullets(&t.y);
+            let mut lines: Vec<String> = bullet_lines(&t.y, "- ");
+            let agreed = bullet_lines(&t.chot, "  - ");
+            if !agreed.is_empty() {
+                lines.push(format!("- **{AGREED_LABEL}:**"));
+                lines.extend(agreed);
+            }
             let name = one_line(&t.chu_de);
-            (points != EMPTY_SECTION && !name.is_empty())
-                .then(|| format!("### {}\n\n{points}", escape_md_inline(&name)))
+            (!lines.is_empty() && !name.is_empty())
+                .then(|| format!("### {}\n\n{}", escape_md_inline(&name), lines.join("\n")))
         })
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// Label of the per-topic list of what was agreed.
+pub const AGREED_LABEL: &str = "Đã chốt";
+
+/// Non-empty items as escaped one-line bullets starting with `marker`.
+fn bullet_lines(items: &[String], marker: &str) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| one_line(i))
+        .filter(|i| !i.is_empty())
+        .map(|i| format!("{marker}{}", escape_md_inline(&i)))
+        .collect()
 }
 
 fn section(out: &mut String, heading: &str, body: String) {
@@ -179,12 +197,7 @@ fn one_line(text: &str) -> String {
 }
 
 fn bullets(items: &[String]) -> String {
-    let lines: Vec<String> = items
-        .iter()
-        .map(|i| one_line(i))
-        .filter(|i| !i.is_empty())
-        .map(|i| format!("- {}", escape_md_inline(&i)))
-        .collect();
+    let lines = bullet_lines(items, "- ");
     if lines.is_empty() {
         EMPTY_SECTION.to_string()
     } else {

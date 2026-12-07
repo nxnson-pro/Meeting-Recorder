@@ -282,3 +282,29 @@ fn parse_error_message_does_not_contain_input() {
         "{msg}"
     );
 }
+
+#[test]
+fn agreed_items_lose_a_leading_da_chot() {
+    let r = clean(MapResult {
+        noi_dung: vec![TopicNotes {
+            chu_de: "Discount".into(),
+            chot: vec![
+                "Đã chốt mức discount là 5%".into(),
+                "Thống nhất: ghi ĐVT là bộ".into(),
+                "Chốt".into(),
+                "Giảm 5% từ Q1".into(),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    assert_eq!(
+        r.noi_dung[0].chot,
+        [
+            "Mức discount là 5%",
+            "Ghi ĐVT là bộ",
+            "Chốt",
+            "Giảm 5% từ Q1"
+        ]
+    );
+}

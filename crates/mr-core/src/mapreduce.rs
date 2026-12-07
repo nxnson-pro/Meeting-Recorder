@@ -77,6 +77,9 @@ pub struct TopicNotes {
     /// Concrete points: positions, figures, options and why, who does what.
     #[serde(deserialize_with = "crate::lenient::list")]
     pub y: Vec<String>,
+    /// What was agreed on this topic (also listed in `quyet_dinh`).
+    #[serde(deserialize_with = "crate::lenient::list")]
+    pub chot: Vec<String>,
 }
 
 /// Structured summary returned by the LLM (for one part or the whole meeting).
@@ -273,9 +276,45 @@ fn clean(r: MapResult) -> MapResult {
             .map(|t| TopicNotes {
                 chu_de: t.chu_de.trim().to_string(),
                 y: clean_list(t.y),
+                chot: clean_list(t.chot)
+                    .into_iter()
+                    .map(drop_agreed_prefix)
+                    .collect(),
             })
-            .filter(|t| !t.chu_de.is_empty() && !t.y.is_empty())
+            .filter(|t| !t.chu_de.is_empty() && !(t.y.is_empty() && t.chot.is_empty()))
             .collect(),
+    }
+}
+
+/// "Đã chốt mức 5%" -> "Mức 5%": the note already shows these under "Đã chốt".
+fn drop_agreed_prefix(item: String) -> String {
+    const PREFIXES: [&str; 6] = [
+        "đã chốt",
+        "chốt",
+        "đã thống nhất",
+        "thống nhất",
+        "hai bên thống nhất",
+        "hai bên đã thống nhất",
+    ];
+    let lower = item.to_lowercase();
+    let Some(p) = PREFIXES
+        .iter()
+        .filter(|p| lower.starts_with(**p))
+        .max_by_key(|p| p.len())
+    else {
+        return item;
+    };
+    // the lower-case prefix has the same byte length as the original here (Vietnamese
+    // letters lower-case to letters of the same length)
+    let rest = item
+        .get(p.len()..)
+        .unwrap_or("")
+        .trim_start_matches([':', ' ', ','])
+        .trim_start_matches("là ");
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(first) if rest.chars().count() >= 3 => first.to_uppercase().chain(chars).collect(),
+        _ => item,
     }
 }
 
@@ -328,15 +367,18 @@ pub fn reduce(results: &[MapResult]) -> MapResult {
             None => {
                 topics.push(TopicNotes {
                     chu_de: t.chu_de.clone(),
-                    y: Vec::new(),
+                    ..Default::default()
                 });
                 topics.len() - 1
             }
         };
-        for y in &t.y {
-            let k = normalize_for_compare(y);
-            if !topics[at].y.iter().any(|x| normalize_for_compare(x) == k) {
-                topics[at].y.push(y.clone());
+        let topic = &mut topics[at];
+        for (from, to) in [(&t.y, &mut topic.y), (&t.chot, &mut topic.chot)] {
+            for item in from {
+                let k = normalize_for_compare(item);
+                if !to.iter().any(|x| normalize_for_compare(x) == k) {
+                    to.push(item.clone());
+                }
             }
         }
     }

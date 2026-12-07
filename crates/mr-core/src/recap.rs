@@ -9,6 +9,8 @@
 //!
 //! * ý chính
 //!    * ý phụ
+//! * Đã chốt:
+//!    * giảm 5% cho đơn trên 100 triệu
 //!
 //! 2. ACTION ITEMS
 //!
@@ -19,7 +21,7 @@
 //! * câu hỏi còn mở
 //! ```
 
-use crate::note::{action_rows, note_sections, DETAIL_HEADING, EMPTY_SECTION};
+use crate::note::{action_rows, note_sections, AGREED_LABEL, DETAIL_HEADING, EMPTY_SECTION};
 
 /// Opening line under the title.
 pub const RECAP_INTRO: &str =
@@ -89,9 +91,15 @@ pub fn recap_text(note_md: &str) -> String {
             }
         }
     }
+    // Decisions sit under their topic when the note has them there; otherwise (older
+    // notes) they get a part of their own.
+    let agreed_label = format!("{AGREED_LABEL}:");
+    let per_topic = parts
+        .iter()
+        .any(|(_, items)| items.iter().any(|(_, t)| *t == agreed_label));
     let decided = points(body("Quyết định"));
-    if !decided.is_empty() {
-        parts.push(("Đã chốt".into(), decided));
+    if !decided.is_empty() && !per_topic {
+        parts.push((AGREED_LABEL.into(), decided));
     }
     let actions: Vec<Point> = action_rows(body("Việc cần làm"))
         .into_iter()
@@ -101,6 +109,7 @@ pub fn recap_text(note_md: &str) -> String {
                 None => plain(&task),
             };
             if let Some(d) = due {
+                line.truncate(line.trim_end_matches('.').len());
                 line.push_str(&format!(" (hạn: {})", plain(&d)));
             }
             (0, line)
@@ -254,16 +263,18 @@ mod tests {
                         "AF muốn giảm 5% cho đơn > 100 triệu".into(),
                         "Áp dụng từ Q1".into(),
                     ],
+                    chot: vec!["Chốt mức 5%".into()],
                 },
                 TopicNotes {
                     chu_de: "Nội dung xuất hóa đơn".into(),
                     y: vec!["Ghi rõ ĐVT/Số lượng".into()],
+                    ..Default::default()
                 },
             ],
             quyet_dinh: vec!["Chốt mức 5%".into()],
             viec_can_lam: vec![
                 ActionItem {
-                    viec: "Gửi báo giá mới".into(),
+                    viec: "Gửi báo giá mới.".into(),
                     nguoi_phu_trach: Some("Anh Trung".into()),
                     han: Some("thứ 6".into()),
                 },
@@ -289,21 +300,19 @@ Dạ em gửi lại recap cuộc họp có các points sau, mọi người xem g
 
 * AF muốn giảm 5% cho đơn > 100 triệu
 * Áp dụng từ Q1
+* Đã chốt:
+   * Chốt mức 5%
 
 2. NỘI DUNG XUẤT HÓA ĐƠN
 
 * Ghi rõ ĐVT/Số lượng
 
-3. ĐÃ CHỐT
-
-* Chốt mức 5%
-
-4. ACTION ITEMS
+3. ACTION ITEMS
 
 * Anh Trung: Gửi báo giá mới (hạn: thứ 6)
 * Cập nhật hợp đồng
 
-5. CHƯA CHỐT
+4. CHƯA CHỐT
 
 * ĐVT dùng cái hay bộ?
 ";
@@ -320,6 +329,8 @@ Dạ em gửi lại recap cuộc họp có các points sau, mọi người xem g
             out.contains("1. TÓM TẮT\n\n* Hai bên thống nhất discount\n* Còn chờ AF xác nhận\n")
         );
         assert!(!out.contains("NỘI DUNG XUẤT HÓA ĐƠN\n"));
+        // without per-topic decisions they keep a part of their own
+        assert!(out.contains("2. ĐÃ CHỐT\n\n* Chốt mức 5%\n"));
     }
 
     #[test]

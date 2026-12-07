@@ -23,6 +23,14 @@ expression: map_result_schema()
     "noi_dung": {
       "items": {
         "properties": {
+          "chot": {
+            "items": {
+              "maxLength": 500,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "chu_de": {
             "maxLength": 120,
             "type": "string"
@@ -38,7 +46,8 @@ expression: map_result_schema()
         },
         "required": [
           "chu_de",
-          "y"
+          "y",
+          "chot"
         ],
         "type": "object"
       },
