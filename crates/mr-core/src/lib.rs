@@ -14,6 +14,7 @@ pub mod mapreduce;
 pub mod meeting_id;
 pub mod note;
 pub mod prompt;
+pub mod recap;
 pub mod retention;
 pub mod search;
 pub mod srt;

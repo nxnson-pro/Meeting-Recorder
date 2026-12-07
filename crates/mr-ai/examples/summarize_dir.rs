@@ -24,7 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         summary: Default::default(),
         options: Default::default(),
     };
-    let mut client = OllamaClient::new(DEFAULT_MODEL, DEFAULT_PORT)?;
+    let model = std::env::var("MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
+    let mut client = OllamaClient::new(&model, DEFAULT_PORT)?;
     let t = std::time::Instant::now();
     summarize_meeting(&dir, note, &mut client, &mut |d, n| {
         eprintln!("llm calls {d}/{n}")

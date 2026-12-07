@@ -65,6 +65,9 @@ Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Micro
 - **Tìm kiếm**: ô tìm ở đầu danh sách tìm trong tên, ghi chú và transcript của mọi cuộc họp (gõ không dấu cũng được); bấm kết quả để nhảy tới đúng chỗ.
 - **Nghe lại**: ở tab *Transcript*, bấm ▶ trước một câu để nghe lại đoạn đó (khi file ghi âm còn, tức trong 30 ngày).
 - **Thông tin**: đổi tên cuộc họp, đặt tên thật cho “Tôi”/“Người khác”, chọn loại cuộc họp (standup, 1-1, review yêu cầu, gặp khách hàng) rồi **Tạo lại ghi chú** để có biên bản theo mẫu.
+- **Sao chép recap**: chép ghi chú thành tin nhắn recap (RECAP MEETING ngày - chủ đề; các mục đánh số viết hoa; ý dạng `* `;
+  ACTION ITEMS dạng `* Người: việc`; CHƯA CHỐT) để dán thẳng vào Teams/Zalo/email. Recap lấy theo ghi chú hiện tại, nên sửa
+  ghi chú trước thì recap cũng theo. Cuộc họp đã tóm tắt từ trước: bấm **Tạo lại ghi chú** để có phần *Nội dung chi tiết*.
 - **Xuất**: sao chép Markdown, sao chép việc cần làm dạng checklist, lưu vào thư mục Obsidian (chọn thư mục trong *AI & cài đặt*), xuất Word, in / lưu PDF.
 - **Hỏi AI**: hỏi về nội dung cuộc họp (chạy trên máy), câu trả lời kèm mốc thời gian để nghe lại.
 - **Nơi lưu**: *AI & cài đặt → Lưu trữ → Đổi thư mục lưu…* để lưu cuộc họp ở thư mục khác (ví dụ ổ ngoài); các cuộc họp cũ được chuyển theo.

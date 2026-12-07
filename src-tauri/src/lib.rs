@@ -109,6 +109,7 @@ pub fn run() {
             tools::search_meetings,
             tools::audio_clip,
             tools::action_items,
+            tools::meeting_recap,
             tools::export_note_to_folder,
             tools::export_note_docx,
             tools::pick_export_dir,

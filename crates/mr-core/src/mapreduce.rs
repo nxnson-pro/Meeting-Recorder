@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 use crate::text::normalize_for_compare;
 
-/// Transcript token budget per LLM call that is safe for an 8k-context model
+/// Transcript token budget per LLM call that fits the 10k context (see `OllamaClient`)
 /// once the prompt and output are accounted for.
 pub const DEFAULT_PART_BUDGET_TOKENS: usize = 5_000;
 
@@ -67,6 +67,18 @@ impl From<ActionItemRepr> for ActionItem {
     }
 }
 
+/// Detailed points about one topic of the meeting.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TopicNotes {
+    /// Short topic name.
+    #[serde(deserialize_with = "crate::lenient::string")]
+    pub chu_de: String,
+    /// Concrete points: positions, figures, options and why, who does what.
+    #[serde(deserialize_with = "crate::lenient::list")]
+    pub y: Vec<String>,
+}
+
 /// Structured summary returned by the LLM (for one part or the whole meeting).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -92,6 +104,9 @@ pub struct MapResult {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub muc_rieng: Vec<String>,
+    /// Detailed points grouped by topic (the body of the copyable recap).
+    #[serde(deserialize_with = "crate::lenient::list")]
+    pub noi_dung: Vec<TopicNotes>,
 }
 
 /// How to summarise a transcript.
@@ -190,7 +205,8 @@ pub fn plan_summary(transcript: &str, budget_tokens: usize) -> SummaryPlan {
 /// prose before/after the JSON object. Strings are trimmed, empty list
 /// entries removed, and empty owner/deadline become `None`.
 pub fn parse_map_result(raw: &str) -> Result<MapResult> {
-    const KEYS: [&str; 5] = [
+    const KEYS: [&str; 6] = [
+        "noi_dung",
         "tom_tat",
         "quyet_dinh",
         "viec_can_lam",
@@ -251,6 +267,15 @@ fn clean(r: MapResult) -> MapResult {
             .collect(),
         cau_hoi_mo: clean_list(r.cau_hoi_mo),
         chu_de: clean_list(r.chu_de),
+        noi_dung: r
+            .noi_dung
+            .into_iter()
+            .map(|t| TopicNotes {
+                chu_de: t.chu_de.trim().to_string(),
+                y: clean_list(t.y),
+            })
+            .filter(|t| !t.chu_de.is_empty() && !t.y.is_empty())
+            .collect(),
     }
 }
 
@@ -291,7 +316,32 @@ pub fn reduce(results: &[MapResult]) -> MapResult {
             None => actions.push(a.clone()),
         }
     }
+    // same topic in several parts: one topic, points in order, without repeats
+    let mut topics: Vec<TopicNotes> = Vec::new();
+    for t in results.iter().flat_map(|r| r.noi_dung.iter()) {
+        let key = normalize_for_compare(&t.chu_de);
+        let at = match topics
+            .iter()
+            .position(|x| normalize_for_compare(&x.chu_de) == key)
+        {
+            Some(i) => i,
+            None => {
+                topics.push(TopicNotes {
+                    chu_de: t.chu_de.clone(),
+                    y: Vec::new(),
+                });
+                topics.len() - 1
+            }
+        };
+        for y in &t.y {
+            let k = normalize_for_compare(y);
+            if !topics[at].y.iter().any(|x| normalize_for_compare(x) == k) {
+                topics[at].y.push(y.clone());
+            }
+        }
+    }
     MapResult {
+        noi_dung: topics,
         tom_tat,
         quyet_dinh: merge_list(|r| &r.quyet_dinh),
         viec_can_lam: actions,

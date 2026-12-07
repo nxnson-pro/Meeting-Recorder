@@ -85,6 +85,7 @@ const VALID: &str = r#"{"tom_tat":"Họp sprint","quyet_dinh":["Dùng Rust"],"vi
 
 fn expected_valid() -> MapResult {
     MapResult {
+        noi_dung: Vec::new(),
         tom_tat: "Họp sprint".into(),
         quyet_dinh: strings(&["Dùng Rust"]),
         viec_can_lam: vec![item("Viết test", Some("Đức"), None)],
@@ -149,6 +150,7 @@ fn reduce_single_is_identity() {
 #[test]
 fn reduce_merges_and_dedups_case_insensitively() {
     let a = MapResult {
+        noi_dung: Vec::new(),
         tom_tat: "Phần 1.".into(),
         quyet_dinh: strings(&["Dùng Rust", "Release thứ Sáu"]),
         viec_can_lam: vec![
@@ -160,6 +162,7 @@ fn reduce_merges_and_dedups_case_insensitively() {
         muc_rieng: vec![],
     };
     let b = MapResult {
+        noi_dung: Vec::new(),
         tom_tat: "  ".into(),
         quyet_dinh: strings(&["dùng rust.", "Hoãn migration"]),
         viec_can_lam: vec![

@@ -187,6 +187,20 @@ export function ExportMenu({ meetingId, hasNote, onError, onInfo }: ExportProps)
 
   return (
     <span className="menu-wrap">
+      <button
+        className="secondary"
+        disabled={!hasNote}
+        title="Sao chép recap dạng văn bản (đánh số, gạch đầu dòng) để dán vào chat/email"
+        onClick={() =>
+          run(() =>
+            invoke<string>("meeting_recap", { id: meetingId })
+              .then(copyText)
+              .then(() => onInfo("Đã sao chép recap — dán vào chat/email.")),
+          )
+        }
+      >
+        Sao chép recap
+      </button>{" "}
       <button className="secondary" disabled={!hasNote} onClick={() => setOpen((o) => !o)}>
         Xuất ▾
       </button>

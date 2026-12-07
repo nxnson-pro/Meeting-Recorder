@@ -155,11 +155,13 @@ impl OllamaClient {
         Ok(Self {
             port,
             model: model.to_owned(),
-            num_ctx: 8192,
-            num_predict: 2048,
+            // 5k transcript tokens + ~1.2k prompt + output, with room to spare.
+            num_ctx: 10_240,
+            // The note with its topic-by-topic details needs ~2–3k tokens.
+            num_predict: 3584,
             connect_timeout: Duration::from_secs(2),
             // One non-streamed call = one read; a 7B model on a CPU-only laptop can need
-            // several minutes for prompt + 2k output tokens.
+            // several minutes for prompt + 3k output tokens.
             read_timeout: Duration::from_secs(1800),
         })
     }

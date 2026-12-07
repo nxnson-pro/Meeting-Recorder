@@ -20,6 +20,31 @@ expression: map_result_schema()
       "maxItems": 30,
       "type": "array"
     },
+    "noi_dung": {
+      "items": {
+        "properties": {
+          "chu_de": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "y": {
+            "items": {
+              "maxLength": 500,
+              "type": "string"
+            },
+            "maxItems": 15,
+            "type": "array"
+          }
+        },
+        "required": [
+          "chu_de",
+          "y"
+        ],
+        "type": "object"
+      },
+      "maxItems": 12,
+      "type": "array"
+    },
     "quyet_dinh": {
       "items": {
         "maxLength": 500,
@@ -70,7 +95,8 @@ expression: map_result_schema()
     "quyet_dinh",
     "viec_can_lam",
     "cau_hoi_mo",
-    "chu_de"
+    "chu_de",
+    "noi_dung"
   ],
   "type": "object"
 }

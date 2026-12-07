@@ -162,6 +162,17 @@ pub async fn audio_clip(
 
 // ---------- F2: export ----------
 
+/// The note as a plain-text recap to paste into chat or email.
+#[tauri::command]
+pub async fn meeting_recap(shared: State<'_, Shared>, id: String) -> Result<String, String> {
+    let id = parse_id(&id)?;
+    let md = read_small(&meeting_file(&shared.meetings_root(), &id, FileKind::Note));
+    if md.trim().is_empty() {
+        return Err("cuộc họp chưa có ghi chú".into());
+    }
+    Ok(mr_core::recap::recap_text(&md))
+}
+
 /// The note's action items as a Markdown checklist.
 #[tauri::command]
 pub async fn action_items(shared: State<'_, Shared>, id: String) -> Result<String, String> {

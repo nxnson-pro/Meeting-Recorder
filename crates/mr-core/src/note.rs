@@ -144,10 +144,30 @@ pub fn render_note(note: &MeetingNote) -> String {
         section(&mut out, heading, bullets(&s.muc_rieng));
     }
     section(&mut out, "Chủ đề chính", bullets(&s.chu_de));
+    if let Some(details) = topic_details(&s.noi_dung) {
+        section(&mut out, DETAIL_HEADING, details);
+    }
     section(&mut out, "Quyết định", bullets(&s.quyet_dinh));
     section(&mut out, "Việc cần làm", action_table(s));
     section(&mut out, "Câu hỏi còn mở", bullets(&s.cau_hoi_mo));
     out
+}
+
+/// Heading of the topic-by-topic section (left out when the model gave none).
+pub const DETAIL_HEADING: &str = "Nội dung chi tiết";
+
+/// `### topic` followed by its points as bullets; `None` when there is nothing to show.
+fn topic_details(topics: &[crate::mapreduce::TopicNotes]) -> Option<String> {
+    let parts: Vec<String> = topics
+        .iter()
+        .filter_map(|t| {
+            let points = bullets(&t.y);
+            let name = one_line(&t.chu_de);
+            (points != EMPTY_SECTION && !name.is_empty())
+                .then(|| format!("### {}\n\n{points}", escape_md_inline(&name)))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 fn section(out: &mut String, heading: &str, body: String) {
@@ -424,6 +444,7 @@ mod tests {
             started_at: at(),
             duration_ms: 0,
             summary: MapResult {
+                noi_dung: Vec::new(),
                 tom_tat: format!("Dòng 1\n- giả list\n{evil}"),
                 quyet_dinh: vec![evil.into()],
                 viec_can_lam: vec![ActionItem {
@@ -488,6 +509,7 @@ mod tests {
             started_at: at(),
             duration_ms: 3_600_000 + 5 * 60_000 + 10_000,
             summary: MapResult {
+                noi_dung: Vec::new(),
                 tom_tat: "Nhóm thống nhất phạm vi sprint và kế hoạch release.\nCần chốt thêm về migration.".into(),
                 quyet_dinh: vec!["Release vào thứ Sáu".into(), "Dùng Rust cho backend".into()],
                 viec_can_lam: vec![
