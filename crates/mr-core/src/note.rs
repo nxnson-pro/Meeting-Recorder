@@ -300,7 +300,7 @@ pub fn action_rows(body: &str) -> Vec<(String, Option<String>, Option<String>)> 
             cells
                 .get(i)
                 .map(|c| c.trim().to_owned())
-                .filter(|c| !c.is_empty() && c != MISSING_CELL)
+                .filter(|c| !crate::mapreduce::is_no_value(c))
         };
         if let Some(task) = get(0) {
             rows.push((task, get(1), get(2)));

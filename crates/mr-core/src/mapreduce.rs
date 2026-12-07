@@ -249,8 +249,29 @@ fn clean_list(v: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// Values a model writes instead of leaving a field empty.
+pub const NO_VALUE: &[&str] = &[
+    "null",
+    "none",
+    "n/a",
+    "na",
+    "-",
+    "—",
+    "không",
+    "không có",
+    "không rõ",
+    "chưa rõ",
+    "chưa có",
+];
+
+/// True for an empty value or a placeholder from [`NO_VALUE`].
+pub fn is_no_value(s: &str) -> bool {
+    let t = s.trim().trim_end_matches('.').to_lowercase();
+    t.is_empty() || NO_VALUE.contains(&t.as_str())
+}
+
 fn clean_opt(v: Option<String>) -> Option<String> {
-    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    v.map(|s| s.trim().to_string()).filter(|s| !is_no_value(s))
 }
 
 fn clean(r: MapResult) -> MapResult {

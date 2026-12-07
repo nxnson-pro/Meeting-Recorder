@@ -308,3 +308,19 @@ fn agreed_items_lose_a_leading_da_chot() {
         ]
     );
 }
+
+#[test]
+fn placeholder_owner_and_deadline_become_none() {
+    let r = clean(MapResult {
+        viec_can_lam: vec![
+            item("Sửa logic", Some("null"), Some("Không rõ.")),
+            item("Gửi báo giá", Some("Anh Trung"), Some("thứ 6")),
+        ],
+        ..Default::default()
+    });
+    assert_eq!(r.viec_can_lam[0], item("Sửa logic", None, None));
+    assert_eq!(
+        r.viec_can_lam[1],
+        item("Gửi báo giá", Some("Anh Trung"), Some("thứ 6"))
+    );
+}
