@@ -38,6 +38,23 @@ pub const STRONG_BLACKLIST: &[&str] = &[
     "nhấn chuông thông báo",
 ];
 
+/// Outro phrases dropped sentence by sentence from segments of any length (see
+/// [`strip_outro_sentences`]). Narrower than [`STRONG_BLACKLIST`]: "đăng ký kênh" can be
+/// real meeting talk ("đăng ký kênh thanh toán").
+pub const OUTRO_PHRASES: &[&str] = &[
+    "subscribe cho kênh",
+    "like và subscribe",
+    "like share và subscribe",
+    "bấm chuông thông báo",
+    "nhấn chuông thông báo",
+    "ghiền mì gõ",
+    "không bỏ lỡ những video",
+];
+
+/// A sentence with an [`OUTRO_PHRASES`] phrase is dropped when it has at most this many
+/// words (or repeats the phrase).
+pub const OUTRO_SENTENCE_MAX_WORDS: usize = 25;
+
 /// Upper bound for [`STRONG_BLACKLIST`] matches.
 pub const STRONG_BLACKLIST_MAX_DURATION_MS: Millis = 15_000;
 
@@ -105,7 +122,55 @@ pub fn filter_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
         .into_iter()
         .zip(keep)
         .filter_map(|(s, k)| (k && !is_blacklisted(&s)).then_some(s))
+        .filter_map(strip_outro_sentences)
         .collect()
+}
+
+/// Whisper also pads silence into long segments of YouTube outros ("Hãy subscribe cho
+/// kênh … Hãy subscribe cho kênh …"), sometimes glued to real speech. Drops each sentence
+/// that has an [`OUTRO_PHRASES`] phrase and is short or repeats it; `None` if nothing is
+/// left.
+pub fn strip_outro_sentences(mut segment: Segment) -> Option<Segment> {
+    let is_outro = |sentence: &str| {
+        let norm = normalize_for_compare(sentence);
+        let hits: usize = STRONG_BLACKLIST
+            .iter()
+            .map(|p| norm.matches(p).count())
+            .sum();
+        hits > 0 && (hits >= 2 || norm.split(' ').count() <= OUTRO_SENTENCE_MAX_WORDS)
+    };
+    let norm = normalize_for_compare(&segment.text);
+    if !OUTRO_PHRASES.iter().any(|p| norm.contains(p)) {
+        return Some(segment);
+    }
+    let kept: Vec<&str> = sentences(&segment.text)
+        .into_iter()
+        .filter(|s| !is_outro(s))
+        .collect();
+    let text = kept.join(" ").trim().to_owned();
+    if normalize_for_compare(&text).is_empty() {
+        return None;
+    }
+    segment.text = text;
+    Some(segment)
+}
+
+/// Sentences of `text`, each with its closing `.`, `!`, `?` or `…`.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        if matches!(c, '.' | '!' | '?' | '…') {
+            let end = i + c.len_utf8();
+            if text[end..].starts_with(char::is_whitespace) || end == text.len() {
+                out.push(text[start..end].trim());
+                start = end;
+            }
+        }
+    }
+    out.push(text[start..].trim());
+    out.retain(|s| !s.is_empty());
+    out
 }
 
 #[cfg(test)]
@@ -128,8 +193,47 @@ mod tests {
     }
 
     #[test]
+    fn long_outro_segments_are_dropped_and_real_speech_is_kept() {
+        let long = |t: &str| Segment {
+            speaker: Speaker::Me,
+            start_ms: 0,
+            end_ms: 60_000,
+            text: t.into(),
+        };
+        // seen on a silent mic: unpunctuated loop, 60 s long
+        let looped = "Kênh Gõ Để không bỏ lỡ nhé Hãy subscribe cho kênh Gõ Để không bỏ lỡ nhé \
+                      Hãy subscribe cho kênh Gõ Để không bỏ lỡ nhé Hãy subscribe cho kênh Gõ Để khône.";
+        assert_eq!(strip_outro_sentences(long(looped)), None);
+        assert_eq!(
+            strip_outro_sentences(long(
+                "Các bạn hãy subscribe cho kênh Ghiền Mì Gõ Để không bỏ lỡ những video hấp dẫn"
+            )),
+            None
+        );
+        let mixed = "Hãy subscribe cho kênh Gõ Để không bỏ lỡ nhạc. Hãy subscribe cho kênh Gõ Để không bỏ lỡ nhạc. \
+                     Nhưng Tuấn đang test đúng không? Tài liệu em update rồi.";
+        assert_eq!(
+            strip_outro_sentences(long(mixed))
+                .map(|s| s.text)
+                .as_deref(),
+            Some("Nhưng Tuấn đang test đúng không? Tài liệu em update rồi.")
+        );
+        let normal = "Mình sẽ đăng ký kênh thanh toán VNPAY cho khách hàng doanh nghiệp tuần này.";
+        assert_eq!(
+            strip_outro_sentences(long(normal))
+                .map(|s| s.text)
+                .as_deref(),
+            Some(normal)
+        );
+    }
+
+    #[test]
     fn blacklist_entries_are_already_normalised() {
-        for p in BLACKLIST {
+        for p in BLACKLIST
+            .iter()
+            .chain(STRONG_BLACKLIST)
+            .chain(OUTRO_PHRASES)
+        {
             assert_eq!(normalize_for_compare(p), *p);
         }
     }

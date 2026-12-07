@@ -84,6 +84,13 @@ public final class ProcessTapCapture {
         ]
         try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID),
                   "AudioHardwareCreateAggregateDevice")
+        // The IO proc delivers frames at the aggregate's (= the output device's) rate, which is
+        // not always the tap format's: a Bluetooth headset in a call runs at 16 kHz while the
+        // tap still reports 48 kHz. Trusting the tap made system.wav 3x too fast (unusable).
+        if let rate = nominalSampleRate(ofDevice: aggregateID) ?? nominalSampleRate(ofDeviceUID: outputUID),
+           abs(rate - format.mSampleRate) > 1 {
+            format.mSampleRate = rate
+        }
 
         try check(AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, queue) { _, input, inputTime, _, _ in
             // The aggregate's input = the sub-device's own input streams (e.g. the mic of

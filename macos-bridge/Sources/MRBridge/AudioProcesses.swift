@@ -145,6 +145,23 @@ public func allOutputDevices() -> [(uid: String, name: String)] {
     }
 }
 
+/// Sample rate a device is running at now (`nil` if unknown). A Bluetooth headset drops to
+/// 16 or 24 kHz while a call uses its microphone (hands-free profile).
+public func nominalSampleRate(ofDevice id: AudioObjectID) -> Double? {
+    var addr = address(kAudioDevicePropertyNominalSampleRate)
+    var rate = Float64(0)
+    var size = UInt32(MemoryLayout<Float64>.size)
+    guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &rate) == noErr, rate > 0 else { return nil }
+    return rate
+}
+
+/// Sample rate of the device with this UID (`nil` if not found).
+public func nominalSampleRate(ofDeviceUID uid: String) -> Double? {
+    let ids = (try? readObjectList(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)) ?? []
+    guard let id = ids.first(where: { readString($0, kAudioDevicePropertyDeviceUID) == uid }) else { return nil }
+    return nominalSampleRate(ofDevice: id)
+}
+
 public func defaultOutputDeviceUID() throws -> String {
     var addr = address(kAudioHardwarePropertyDefaultOutputDevice)
     var device = AudioObjectID(0)

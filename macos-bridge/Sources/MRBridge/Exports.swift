@@ -82,18 +82,26 @@ public func mr_app_activity(_ mode: Int32) -> Int32 {
 /// When it differs from the running tap's (device switched, Teams restarted its audio client)
 /// the caller restarts the tap. Writes a NUL-terminated string; returns its length, 0 if
 /// there is nothing to tap (e.g. no Teams audio client right now), -1 on error.
+/// "#<Hz>" for the device's current sample rate, or "" if unknown.
+private func rateSuffix(_ uid: String) -> String {
+    nominalSampleRate(ofDeviceUID: uid).map { "#\(Int($0.rounded()))" } ?? ""
+}
+
 @_cdecl("mr_tap_signature")
 public func mr_tap_signature(_ mode: Int32, _ buf: UnsafeMutablePointer<CChar>?, _ len: Int) -> Int {
     do {
         let signature: String
         if mode == modeSystem {
-            signature = "system@\(try defaultOutputDeviceUID())"
+            let device = try defaultOutputDeviceUID()
+            signature = "system@\(device)" + rateSuffix(device)
         } else {
             let app = try listAudioProcesses().filter { belongsTo(mode: mode, $0.bundleID) }.map(\.objectID)
             // Same device choice as ProcessTapCapture.start.
             guard let device = app.lazy.flatMap({ deviceUIDs(ofProcess: $0, scope: kAudioObjectPropertyScopeOutput) }).first
             else { return 0 }
-            signature = "app\(mode):\(app.sorted())@\(device)"
+            // the rate is part of it: a headset switching to its call profile (48 -> 16 kHz)
+            // must restart the tap so system.wav keeps the right speed
+            signature = "app\(mode):\(app.sorted())@\(device)" + rateSuffix(device)
         }
         writeError(signature, buf, len)
         return min(signature.utf8.count, max(len - 1, 0))
