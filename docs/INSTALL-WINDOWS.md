@@ -13,7 +13,7 @@
 
 ## 2. Cài app
 
-1. Tải file `MeeRe_0.2.1_x64-setup.exe` (mục **Releases** của repo, hoặc file được gửi cho bạn).
+1. Tải file `MeeRe_0.2.2_x64-setup.exe` (mục **Releases** của repo, hoặc file được gửi cho bạn).
 2. Mở file. App chưa có chữ ký số nên Windows hiện **“Windows protected your PC”** → bấm **More info** → **Run anyway**.
 3. Làm theo trình cài đặt (không cần quyền quản trị).
 4. MeeRe nằm ở **khay hệ thống** (góc phải dưới, cạnh đồng hồ). Nếu không thấy, bấm mũi tên **^** để hiện các icon ẩn,
