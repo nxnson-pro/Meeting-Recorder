@@ -6,11 +6,12 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local};
-use mr_ai::correct::correct_meeting;
+use mr_ai::correct::{correct_meeting_cached, ProofreadCache};
+use mr_ai::incremental::{transcribe_meeting_incremental, LiveDir, LiveInfo, LIVE_DIR};
 use mr_ai::models::{locate, SILERO_VAD, WHISPER_TURBO_Q5};
 use mr_ai::ollama::{ChatModel, OllamaClient, DEFAULT_PORT};
-use mr_ai::pipeline::transcribe_meeting;
-use mr_ai::summary::summarize_meeting;
+use mr_ai::pipeline::{transcribe_meeting, Progress};
+use mr_ai::summary::{summarize_meeting_cached, DirMapCache, MapCache};
 use mr_ai::whisper::{SileroVad, WhisperOptions, WhisperTranscriber};
 use mr_core::job::{next_stage_on_resume, JobStatus, MeetingMeta, Stage};
 use mr_core::mapreduce::MapResult;
@@ -19,7 +20,7 @@ use mr_core::note::MeetingNote;
 use mr_core::template::SummaryOptions;
 use tauri::{AppHandle, Manager};
 
-use crate::settings::SettingsStore;
+use crate::settings::{Settings, SettingsStore};
 
 use crate::controller::Shared;
 use crate::recording::{read_meta, write_meta};
@@ -119,6 +120,9 @@ fn process(app: &AppHandle, root: &Path, models: &Path, id: &MeetingId) {
     let Ok(mut meta) = read_meta(root, id) else {
         return;
     };
+    if !app.state::<SettingsStore>().get().live_processing {
+        wipe_live(&root.join(id.as_str()));
+    }
     loop {
         let stage = next_stage_on_resume(&meta.status, meta.attempts);
         if matches!(stage, Some(Stage::Transcribing | Stage::Summarizing)) {
@@ -186,6 +190,8 @@ fn transcribe(
     id: &MeetingId,
     meta: &mut MeetingMeta,
 ) -> bool {
+    // waits for the live worker to let go of whisper and live/
+    let _heavy = crate::heavy::lock();
     meta.attempts += 1;
     meta.status = JobStatus::Transcribing {
         done_chunks: 0,
@@ -194,37 +200,27 @@ fn transcribe(
     let _ = write_meta(root, id, meta);
 
     let dir = root.join(id.as_str());
-    let result = (|| -> mr_ai::Result<()> {
-        let mut vad = SileroVad::load(&locate(models, &SILERO_VAD)?)?;
-        let settings = app.state::<SettingsStore>().get();
-        let options = WhisperOptions {
-            initial_prompt: settings.glossary,
-            ..WhisperOptions::default()
-        };
-        let mut whisper = WhisperTranscriber::load(&locate(models, &WHISPER_TURBO_Q5)?, options)?;
-        let mut last_written = 0;
-        let progress_meta = meta.clone();
-        transcribe_meeting(
-            &dir,
-            meta.sync_offset_ms,
-            &mut whisper,
-            &mut vad,
-            &mut |done, total| {
-                // persist progress every few chunks so the UI (phase 6) and crash-resume can see it
-                if done == 0 || done == total || done >= last_written + 5 {
-                    last_written = done;
-                    let mut m = progress_meta.clone();
-                    m.status = JobStatus::Transcribing {
-                        done_chunks: done,
-                        total_chunks: total,
-                    };
-                    let _ = write_meta(root, id, &m);
-                }
-            },
-        )?;
-        Ok(())
-        // whisper + VAD dropped here: memory freed before any LLM step
-    })();
+    let settings = app.state::<SettingsStore>().get();
+    let mut last_written = 0;
+    let progress_meta = meta.clone();
+    let result = run_whisper(
+        models,
+        &dir,
+        &settings,
+        meta.sync_offset_ms,
+        &mut |done, total| {
+            // persist progress every few chunks so the UI (phase 6) and crash-resume can see it
+            if done == 0 || done == total || done >= last_written + 5 {
+                last_written = done;
+                let mut m = progress_meta.clone();
+                m.status = JobStatus::Transcribing {
+                    done_chunks: done,
+                    total_chunks: total,
+                };
+                let _ = write_meta(root, id, &m);
+            }
+        },
+    );
 
     match result {
         Ok(()) => {
@@ -263,8 +259,85 @@ fn transcribe(
     }
 }
 
+/// whisper on the whole meeting: resumes what was transcribed while recording when live
+/// processing is on, else the batch pass. whisper and VAD are dropped on return.
+fn run_whisper(
+    models: &Path,
+    dir: &Path,
+    settings: &Settings,
+    sync_offset_ms: i64,
+    progress: Progress<'_>,
+) -> mr_ai::Result<()> {
+    let mut vad = SileroVad::load(&locate(models, &SILERO_VAD)?)?;
+    let options = whisper_options(&settings.glossary, false);
+    let info = live_info(&options);
+    let mut whisper = WhisperTranscriber::load(&locate(models, &WHISPER_TURBO_Q5)?, options)?;
+    if settings.live_processing {
+        let live = LiveDir::open(dir, &info)?;
+        transcribe_meeting_incremental(&live, sync_offset_ms, &mut whisper, &mut vad, progress)?;
+    } else {
+        transcribe_meeting(dir, sync_offset_ms, &mut whisper, &mut vad, progress)?;
+    }
+    Ok(())
+}
+
+/// whisper options for a meeting; `live` = while recording (fewer threads, same output).
+pub(crate) fn whisper_options(glossary: &str, live: bool) -> WhisperOptions {
+    let base = if live {
+        WhisperOptions::live()
+    } else {
+        WhisperOptions::default()
+    };
+    WhisperOptions {
+        initial_prompt: glossary.to_owned(),
+        ..base
+    }
+}
+
+/// Fingerprint of `live/` for `options`. The live worker and the final pass both build it
+/// here, so what was transcribed while recording is reused.
+pub(crate) fn live_info(options: &WhisperOptions) -> LiveInfo {
+    LiveInfo::new(
+        WHISPER_TURBO_Q5.id,
+        options.beam_size,
+        options.language.as_deref(),
+        &options.initial_prompt,
+    )
+}
+
+/// Note template and speaker names of a meeting (same for map summaries made while
+/// recording and the final note).
+pub(crate) fn summary_options(meta: &MeetingMeta) -> SummaryOptions {
+    SummaryOptions {
+        meeting_type: meta.meeting_type,
+        speakers: meta.speaker_names.clone(),
+    }
+}
+
+/// Deletes `<meeting>/live/` (stale caches), waiting for whoever writes to it.
+pub(crate) fn wipe_live(dir: &Path) {
+    if dir.join(LIVE_DIR).exists() {
+        let _heavy = crate::heavy::lock();
+        discard_live(dir);
+    }
+}
+
+/// Deletes `<meeting>/live/` without waiting (for a meeting that is neither recording nor
+/// queued: a write racing with this only leaves a folder without `info.json`, which the
+/// next [`LiveDir::open`] wipes).
+pub(crate) fn discard_live(dir: &Path) {
+    let live = dir.join(LIVE_DIR);
+    match std::fs::remove_dir_all(&live) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("cannot delete {}: {e}", live.display());
+        }
+        _ => {}
+    }
+}
+
 /// Returns true on success. On failure meta.json is marked Failed (retryable).
 fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMeta) -> bool {
+    let _heavy = crate::heavy::lock();
     meta.attempts += 1;
     meta.status = JobStatus::Summarizing;
     let _ = write_meta(root, id, meta);
@@ -276,36 +349,7 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
         meta.speaker_names = disk.speaker_names;
     }
     let settings = app.state::<SettingsStore>().get();
-    let result = (|| -> mr_ai::Result<(String, Option<String>)> {
-        let mut client = OllamaClient::new(&settings.llm_model, DEFAULT_PORT)?;
-        ensure_ollama(&client)?;
-        let dir = root.join(id.as_str());
-        if settings.correct_transcript {
-            // Proofreading is a bonus: if it fails the note is still made from the raw text.
-            match correct_meeting(&dir, &settings.glossary, &mut client, &mut |_, _| {}) {
-                Ok(stats) => eprintln!("transcript correction for {}: {stats:?}", id.as_str()),
-                Err(e @ mr_ai::AiError::LlmUnavailable(_)) => return Err(e),
-                Err(e) => eprintln!("transcript correction failed for {}: {e}", id.as_str()),
-            }
-        }
-        let duration_ms = meta
-            .ended_at
-            .map(|e| (e - meta.started_at).num_milliseconds().max(0) as u64)
-            .unwrap_or(0);
-        let note = MeetingNote {
-            title: meta.title.clone(),
-            started_at: meta.started_at,
-            duration_ms,
-            summary: MapResult::default(),
-            options: SummaryOptions {
-                meeting_type: meta.meeting_type,
-                speakers: meta.speaker_names.clone(),
-            },
-        };
-        let note = summarize_meeting(&dir, note, &mut client, &mut |_, _| {})?;
-        let topic = note.summary.chu_de.first().cloned();
-        Ok((client.model_name().to_owned(), topic))
-    })();
+    let result = write_note(&settings, &root.join(id.as_str()), id, meta);
 
     match result {
         Ok((model, topic)) => {
@@ -344,6 +388,79 @@ fn summarize(app: &AppHandle, root: &Path, id: &MeetingId, meta: &mut MeetingMet
             false
         }
     }
+}
+
+/// Proofreads (if on) and writes note.md; returns the model name and the main topic.
+/// Results cached in `live/` while recording are reused, and `live/` is deleted once the
+/// note exists.
+fn write_note(
+    settings: &Settings,
+    dir: &Path,
+    id: &MeetingId,
+    meta: &MeetingMeta,
+) -> mr_ai::Result<(String, Option<String>)> {
+    let mut client = OllamaClient::new(&settings.llm_model, DEFAULT_PORT)?;
+    ensure_ollama(&client)?;
+    let live = open_live_caches(dir, settings);
+    if settings.correct_transcript {
+        proofread(dir, id, settings, &mut client, live.as_ref())?;
+    }
+    let duration_ms = meta
+        .ended_at
+        .map(|e| (e - meta.started_at).num_milliseconds().max(0) as u64)
+        .unwrap_or(0);
+    let note = MeetingNote {
+        title: meta.title.clone(),
+        started_at: meta.started_at,
+        duration_ms,
+        summary: MapResult::default(),
+        options: summary_options(meta),
+    };
+    let mut map_cache = live.as_ref().map(|l| DirMapCache::new(l.map_dir()));
+    let cache = map_cache.as_mut().map(|c| c as &mut dyn MapCache);
+    let note = summarize_meeting_cached(dir, note, &mut client, cache, &mut |_, _| {})?;
+    if let Some(Err(e)) = live.as_ref().map(LiveDir::wipe) {
+        eprintln!("cannot delete live/ of {}: {e}", id.as_str());
+    }
+    let topic = note.summary.chu_de.first().cloned();
+    Ok((client.model_name().to_owned(), topic))
+}
+
+/// `live/` of a meeting transcribed with live processing (its caches), if there is one.
+fn open_live_caches(dir: &Path, settings: &Settings) -> Option<LiveDir> {
+    if !settings.live_processing || !dir.join(LIVE_DIR).is_dir() {
+        return None;
+    }
+    let info = live_info(&whisper_options(&settings.glossary, false));
+    LiveDir::open(dir, &info).ok()
+}
+
+/// Proofreading is a bonus: if it fails the note is still made from the raw text. Lines
+/// proofread while recording come from `live/proofread.json`.
+fn proofread(
+    dir: &Path,
+    id: &MeetingId,
+    settings: &Settings,
+    client: &mut OllamaClient,
+    live: Option<&LiveDir>,
+) -> mr_ai::Result<()> {
+    let mut cache = live.map(|l| ProofreadCache::load(&l.proofread_path()));
+    let result = correct_meeting_cached(
+        dir,
+        &settings.glossary,
+        client,
+        cache.as_mut(),
+        &mut |_, _| {},
+    );
+    if let (Some(l), Some(c)) = (live, &cache) {
+        let _ = c.save(&l.proofread_path());
+    }
+    match result {
+        Ok(stats) => eprintln!("transcript correction for {}: {stats:?}", id.as_str()),
+        Err(e @ mr_ai::AiError::LlmUnavailable(_)) => return Err(e),
+        Err(e) => eprintln!("transcript correction failed for {}: {e}", id.as_str()),
+    }
+    Ok(())
 }
 
 /// Makes sure the local Ollama server answers with the model pulled; starts `ollama serve`
@@ -448,4 +565,66 @@ pub fn retry_failed(app: &AppHandle, root: &Path, stage: Stage) -> usize {
         }
     }
     queued
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mr_core::detection::RecordingOrigin;
+    use mr_core::job::CURRENT_SCHEMA_VERSION;
+    use mr_core::template::MeetingType;
+    use mr_core::transcript::SpeakerNames;
+
+    #[test]
+    fn live_and_final_passes_share_the_fingerprint() {
+        let live = whisper_options("Minh, Kubernetes", true);
+        let fin = whisper_options("Minh, Kubernetes", false);
+        assert_eq!(live.initial_prompt, "Minh, Kubernetes");
+        assert!(live.threads <= fin.threads);
+        assert_eq!(live_info(&live), live_info(&fin));
+        assert_eq!(live_info(&fin).whisper_model, WHISPER_TURBO_Q5.id);
+        assert_ne!(
+            live_info(&fin),
+            live_info(&whisper_options("Lan", false)),
+            "a new glossary starts over"
+        );
+    }
+
+    #[test]
+    fn summary_options_follow_the_meeting() {
+        let meta = MeetingMeta {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            id: "2026-12-01_090000_a".into(),
+            title: "t".into(),
+            started_at: chrono::DateTime::parse_from_rfc3339("2026-12-01T09:00:00+07:00").unwrap(),
+            ended_at: None,
+            origin: RecordingOrigin::Manual,
+            sync_offset_ms: 0,
+            status: JobStatus::Recording,
+            attempts: 0,
+            whisper_model: None,
+            llm_model: None,
+            meeting_type: MeetingType::default(),
+            speaker_names: SpeakerNames {
+                me: "Sơn".into(),
+                others: "Khách".into(),
+            },
+            source_app: None,
+        };
+        let opts = summary_options(&meta);
+        assert_eq!(opts.speakers, meta.speaker_names);
+        assert_eq!(opts.meeting_type, meta.meeting_type);
+    }
+
+    #[test]
+    fn wipe_live_removes_only_the_live_folder() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("live/map")).unwrap();
+        std::fs::write(d.path().join("live/mic.jsonl"), "{}").unwrap();
+        std::fs::write(d.path().join("mic.wav"), "x").unwrap();
+        wipe_live(d.path());
+        assert!(!d.path().join("live").exists());
+        assert!(d.path().join("mic.wav").exists());
+        wipe_live(d.path()); // nothing to do
+    }
 }

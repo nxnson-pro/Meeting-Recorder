@@ -1,7 +1,7 @@
 //! One recorded track: source -> ring -> worker -> 16 kHz mono WAV.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -59,6 +59,8 @@ pub struct TrackRecorder {
     stop_flag: Arc<AtomicBool>,
     swaps: Sender<Swap>,
     worker: Option<JoinHandle<Result<WorkerOutput>>>,
+    /// Host time (ns) of the track's first frame, published by the worker; 0 = not yet.
+    first_host_time: Arc<AtomicU64>,
 }
 
 struct WorkerOutput {
@@ -92,9 +94,11 @@ impl TrackRecorder {
         let worker_stop = Arc::clone(&stop_flag);
         let (swaps, swap_rx) = channel::<Swap>();
         let name = source.name().to_string();
+        let first_host_time = Arc::new(AtomicU64::new(0));
+        let published = Arc::clone(&first_host_time);
         let spawned = std::thread::Builder::new()
             .name(format!("mr-audio-{name}"))
-            .spawn(move || pipeline.run(reader, &swap_rx, &worker_stop));
+            .spawn(move || pipeline.run(reader, &swap_rx, &worker_stop, &published));
         let worker = match spawned {
             Ok(w) => w,
             Err(e) => {
@@ -110,7 +114,13 @@ impl TrackRecorder {
             stop_flag,
             swaps,
             worker: Some(worker),
+            first_host_time,
         })
+    }
+
+    /// Shared host time (ns) of the first frame; 0 until the track has started.
+    pub fn first_host_time_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.first_host_time)
     }
 
     /// Replaces the source while recording continues into the same file, e.g. after the
@@ -209,6 +219,7 @@ impl Pipeline {
         mut reader: CaptureReader,
         swaps: &Receiver<Swap>,
         stop: &AtomicBool,
+        published: &AtomicU64,
     ) -> Result<WorkerOutput> {
         let mut raw = Vec::with_capacity(RING_CAPACITY_SAMPLES);
         let mut mono = Vec::new();
@@ -240,6 +251,7 @@ impl Pipeline {
                 frames += out16.len() as u64;
                 dropped += reader.dropped_samples();
                 origin_ns = origin_ns.or(reader.first_host_time_ns());
+                publish(published, origin_ns);
                 self.downmixer = Downmixer::new(format.channels)?;
                 self.resampler = Resampler16k::new(format.sample_rate)?;
                 reader = next;
@@ -261,6 +273,7 @@ impl Pipeline {
                 frames += gap;
             }
             origin_ns = origin_ns.or(reader.first_host_time_ns());
+            publish(published, origin_ns);
             frames += self.write_block(&raw, &mut mono, &mut out16, &mut since_flush)?;
         }
         out16.clear();
@@ -304,6 +317,13 @@ impl Pipeline {
             frames -= n as u64;
         }
         Ok(())
+    }
+}
+
+/// Makes the track's first host time visible while recording (set once).
+fn publish(published: &AtomicU64, origin_ns: Option<u64>) {
+    if let Some(ns) = origin_ns.filter(|&ns| ns != 0) {
+        let _ = published.compare_exchange(0, ns, Ordering::Release, Ordering::Relaxed);
     }
 }
 

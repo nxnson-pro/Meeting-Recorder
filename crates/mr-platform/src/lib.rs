@@ -13,6 +13,18 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{app_activity, system_audio_signature, SystemAudioSource};
 
+/// Lowers the calling thread's priority for background work (live transcription), so audio
+/// capture and the UI win under load. Best-effort: errors are ignored.
+pub fn lower_current_thread_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: only changes the QoS class of the calling thread.
+    unsafe {
+        let _ = libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+    #[cfg(target_os = "windows")]
+    windows::lower_current_thread_priority();
+}
+
 /// What a process tap records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +121,16 @@ mod tests {
         let picked = pick_meeting_app(&all, |m| act(m == TapMode::Browser, false));
         assert_eq!(picked.map(|p| p.0), Some(TapMode::Browser));
         assert_eq!(pick_meeting_app(&all, |_| act(false, false)), None);
+    }
+
+    #[test]
+    fn lowering_priority_is_harmless() {
+        let t = std::thread::spawn(|| {
+            lower_current_thread_priority();
+            lower_current_thread_priority();
+            1 + 1
+        });
+        assert_eq!(t.join().unwrap(), 2);
     }
 
     #[test]

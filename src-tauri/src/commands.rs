@@ -238,6 +238,10 @@ pub async fn rerun_meeting(
         _ => return Err("bước không hợp lệ".into()),
     };
     meta.attempts = 0;
+    if from == "transcript" {
+        // a new transcript must not reuse chunks or caches from the last one
+        crate::jobs::discard_live(&root.join(id.as_str()));
+    }
     write_meta(&root, &id, &meta)?;
     jobs.enqueue(id);
     Ok(())

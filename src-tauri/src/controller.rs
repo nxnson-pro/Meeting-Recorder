@@ -22,6 +22,8 @@ pub struct Controller {
     /// App named in the consent prompt: an accepted auto recording taps exactly this app,
     /// even if another app started a call while the prompt was open.
     prompt_app: Option<mr_platform::TapMode>,
+    /// Worker processing the recording in progress (live processing on).
+    live: Option<crate::live::LiveHandle>,
 }
 
 /// Shared app state (managed by Tauri).
@@ -39,6 +41,7 @@ impl Shared {
                 meetings_root,
                 meeting_app: None,
                 prompt_app: None,
+                live: None,
             }),
             clock: Instant::now(),
         }
@@ -87,10 +90,15 @@ enum UiEffect {
 /// Recording start/stop happen under the lock; UI effects afterwards.
 pub fn dispatch(app: &AppHandle, event: Event) {
     let shared = app.state::<Shared>();
-    let my_name = app
+    let settings = app
         .try_state::<crate::settings::SettingsStore>()
-        .map(|s| s.get().my_name)
+        .map(|s| s.get())
         .unwrap_or_default();
+    let env = Env {
+        app,
+        my_name: &settings.my_name,
+        live_processing: settings.live_processing,
+    };
     let mut effects = Vec::new();
     let elapsed = {
         let mut ctl = shared.lock();
@@ -98,7 +106,7 @@ pub fn dispatch(app: &AppHandle, event: Event) {
         while !queue.is_empty() {
             let mut follow_up = Vec::new();
             for action in queue {
-                if let Some(ev) = apply(&mut ctl, &shared, action, &my_name, &mut effects) {
+                if let Some(ev) = apply(&mut ctl, &shared, action, &env, &mut effects) {
                     follow_up.extend(ctl.detector.handle(ev));
                 }
             }
@@ -132,12 +140,19 @@ pub fn dispatch_async(app: &AppHandle, event: Event) {
     std::thread::spawn(move || dispatch(&app, event));
 }
 
+/// What `apply` needs besides the controller.
+struct Env<'a> {
+    app: &'a AppHandle,
+    my_name: &'a str,
+    live_processing: bool,
+}
+
 /// Applies one action; may return an event to feed back (e.g. recording failed).
 fn apply(
     ctl: &mut Controller,
     shared: &Shared,
     action: Action,
-    my_name: &str,
+    env: &Env<'_>,
     fx: &mut Vec<UiEffect>,
 ) -> Option<Event> {
     match action {
@@ -178,8 +193,11 @@ fn apply(
                 mr_core::detection::RecordingOrigin::Auto => ctl.prompt_app.take(),
                 mr_core::detection::RecordingOrigin::Manual => None,
             };
-            match recording::start(&ctl.meetings_root, origin, app, my_name) {
+            match recording::start(&ctl.meetings_root, origin, app, env.my_name) {
                 Ok(active) => {
+                    if env.live_processing {
+                        ctl.live = start_live(env.app, &ctl.meetings_root, &active);
+                    }
                     ctl.recording = Some(active);
                     None
                 }
@@ -192,6 +210,10 @@ fn apply(
             }
         }
         Action::StopRecording => {
+            // the worker first, so it is not reading a WAV while it is being finalized
+            if let Some(live) = ctl.live.take() {
+                live.stop();
+            }
             if let Some(active) = ctl.recording.take() {
                 match recording::stop(&ctl.meetings_root, active) {
                     Ok(dir) => {
@@ -214,6 +236,16 @@ fn apply(
             None
         }
     }
+}
+
+/// Starts the live worker for a recording that just started.
+fn start_live(
+    app: &AppHandle,
+    root: &std::path::Path,
+    active: &ActiveRecording,
+) -> Option<crate::live::LiveHandle> {
+    let id = active.id()?;
+    crate::live::LiveHandle::spawn(app.clone(), root, id, active.sync_probe())
 }
 
 /// Device poll while recording: switches tracks whose device changed (see

@@ -19,6 +19,17 @@ use winreg::RegKey;
 
 use crate::{AppActivity, PlatformError, TapMode};
 
+/// See [`crate::lower_current_thread_priority`].
+pub(crate) fn lower_current_thread_priority() {
+    use ::windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // SAFETY: the pseudo-handle of the calling thread needs no closing.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
 const MIC_CONSENT: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 

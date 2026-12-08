@@ -4,7 +4,9 @@
 mod commands;
 mod controller;
 mod docx;
+mod heavy;
 mod jobs;
+mod live;
 mod meeting_info;
 mod models;
 mod ollama_setup;

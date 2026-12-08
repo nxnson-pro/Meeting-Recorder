@@ -188,7 +188,8 @@ fn not_now(shared: &Shared, jobs: &JobQueue) -> Option<&'static str> {
     if shared.is_recording() {
         return Some("đang ghi âm, dừng ghi rồi đổi thư mục");
     }
-    if jobs.busy().is_some() {
+    // the live worker may still be finishing after a recording stopped
+    if jobs.busy().is_some() || crate::heavy::is_busy() {
         return Some("đang xử lý một cuộc họp, đợi xong rồi đổi thư mục");
     }
     None
@@ -293,6 +294,22 @@ mod tests {
         );
         assert!(from.path().join("other.txt").exists());
         assert!(!from.path().join("2026-12-02_090000_b").exists());
+    }
+
+    #[test]
+    fn live_folder_moves_with_its_meeting() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let id = "2026-12-01_090000_a";
+        std::fs::create_dir_all(from.path().join(id).join("live/map")).unwrap();
+        std::fs::write(from.path().join(id).join("live/mic.jsonl"), "{}\n").unwrap();
+        std::fs::write(from.path().join(id).join("live/map/k.json"), "{}").unwrap();
+        assert_eq!(move_meetings(from.path(), to.path()).unwrap(), 1);
+        assert!(to.path().join(id).join("live/mic.jsonl").exists());
+        assert!(to.path().join(id).join("live/map/k.json").exists());
+        let copied = tempfile::tempdir().unwrap();
+        copy_dir(&to.path().join(id), &copied.path().join(id)).unwrap();
+        assert!(copied.path().join(id).join("live/map/k.json").exists());
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Multi-track recording (e.g. mic + system) with sync offsets.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use crate::{AudioError, AudioSource, Result, StreamFormat, TrackRecorder, TrackStats};
 
@@ -53,6 +55,23 @@ impl Recorder {
         track.swap_source(source)
     }
 
+    /// Sync offset as [`Recorder::stop`] will compute it, available while recording: `Some`
+    /// once every track has delivered its first frame with a host time.
+    pub fn live_sync_offset_ms(&self) -> Option<i64> {
+        self.sync_probe().live_sync_offset_ms()
+    }
+
+    /// A handle that reads [`Recorder::live_sync_offset_ms`] from another thread.
+    pub fn sync_probe(&self) -> SyncProbe {
+        SyncProbe {
+            first_host_times: self
+                .tracks
+                .iter()
+                .map(TrackRecorder::first_host_time_handle)
+                .collect(),
+        }
+    }
+
     /// Formats delivered by each source, in track order.
     pub fn formats(&self) -> Vec<StreamFormat> {
         self.tracks.iter().map(TrackRecorder::format).collect()
@@ -74,6 +93,31 @@ impl Recorder {
             tracks,
             offsets_ms,
             sync_offset_ms,
+        })
+    }
+}
+
+/// Reads the tracks' first host times while recording (see [`Recorder::sync_probe`]).
+#[derive(Debug, Clone)]
+pub struct SyncProbe {
+    first_host_times: Vec<Arc<AtomicU64>>,
+}
+
+impl SyncProbe {
+    /// Track 1 relative to track 0 in ms (0 with a single track); `None` until every track
+    /// has started.
+    pub fn live_sync_offset_ms(&self) -> Option<i64> {
+        let times: Vec<u64> = self
+            .first_host_times
+            .iter()
+            .map(|t| t.load(Ordering::Acquire))
+            .collect();
+        if times.is_empty() || times.contains(&0) {
+            return None;
+        }
+        Some(match times.get(1) {
+            Some(&other) => host_time_offset_ms(Some(times[0]), Some(other)),
+            None => 0,
         })
     }
 }

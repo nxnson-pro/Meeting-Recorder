@@ -30,6 +30,18 @@ pub struct ActiveRecording {
     system_device: DeviceWatch,
 }
 
+impl ActiveRecording {
+    /// Id of the meeting being recorded.
+    pub fn id(&self) -> Option<MeetingId> {
+        MeetingId::parse(&self.meta.id).ok()
+    }
+
+    /// Reads the tracks' sync offset while recording (see [`Recorder::sync_probe`]).
+    pub fn sync_probe(&self) -> mr_audio::SyncProbe {
+        self.recorder.sync_probe()
+    }
+}
+
 /// Follows one track's device: debounces changes of its signature.
 struct DeviceWatch {
     current: Option<String>,

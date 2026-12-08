@@ -144,3 +144,85 @@ fn failing_second_track_stops_first_and_errors() {
     // First track was stopped and finalized, so its file is a valid WAV.
     assert!(hound::WavReader::open(&a_path).is_ok());
 }
+
+#[test]
+fn live_sync_offset_is_known_once_both_tracks_started() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mic = MockAudioSource::new("mic", 440.0, 16_000, 1, Duration::from_millis(200))
+        .paced(false)
+        .with_host_time_start(1_250_000_000);
+    let sys = MockAudioSource::new("system", 440.0, 48_000, 2, Duration::from_millis(200))
+        .paced(false)
+        .with_host_time_start(1_000_000_000);
+    let flags = [mic.done_flag(), sys.done_flag()];
+    let rec = Recorder::start(vec![
+        (
+            Box::new(mic) as Box<dyn AudioSource>,
+            dir.path().join("mic.wav"),
+        ),
+        (
+            Box::new(sys) as Box<dyn AudioSource>,
+            dir.path().join("system.wav"),
+        ),
+    ])
+    .expect("start");
+    let probe = rec.sync_probe();
+    assert!(wait_for(Duration::from_secs(5), || flags
+        .iter()
+        .all(|f| f.load(Ordering::Acquire))));
+    assert!(wait_for(Duration::from_secs(5), || rec
+        .live_sync_offset_ms()
+        .is_some()));
+    assert_eq!(rec.live_sync_offset_ms(), Some(-250));
+    let stats = rec.stop().expect("stop");
+    // same value as at stop, and the probe outlives the recorder
+    assert_eq!(probe.live_sync_offset_ms(), Some(stats.sync_offset_ms));
+}
+
+#[test]
+fn live_sync_offset_waits_for_a_track_without_frames() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a = MockAudioSource::new("a", 440.0, 16_000, 1, Duration::from_millis(50))
+        .paced(false)
+        .with_host_time_start(7_000_000);
+    // no host time reported: the track never counts as started
+    let b = MockAudioSource::new("b", 440.0, 16_000, 1, Duration::from_millis(50)).paced(false);
+    let flags = [a.done_flag(), b.done_flag()];
+    let rec = Recorder::start(vec![
+        (
+            Box::new(a) as Box<dyn AudioSource>,
+            dir.path().join("a.wav"),
+        ),
+        (
+            Box::new(b) as Box<dyn AudioSource>,
+            dir.path().join("b.wav"),
+        ),
+    ])
+    .expect("start");
+    assert!(wait_for(Duration::from_secs(5), || flags
+        .iter()
+        .all(|f| f.load(Ordering::Acquire))));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rec.live_sync_offset_ms(), None);
+    rec.stop().expect("stop");
+}
+
+#[test]
+fn single_track_live_offset_is_zero_once_started() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a = MockAudioSource::new("a", 440.0, 16_000, 1, Duration::from_millis(50))
+        .paced(false)
+        .with_host_time_start(9);
+    let flag = a.done_flag();
+    let rec = Recorder::start(vec![(
+        Box::new(a) as Box<dyn AudioSource>,
+        dir.path().join("a.wav"),
+    )])
+    .expect("start");
+    assert!(wait_for(Duration::from_secs(5), || flag.load(Ordering::Acquire)));
+    assert!(wait_for(Duration::from_secs(5), || rec
+        .live_sync_offset_ms()
+        .is_some()));
+    assert_eq!(rec.live_sync_offset_ms(), Some(0));
+    rec.stop().expect("stop");
+}

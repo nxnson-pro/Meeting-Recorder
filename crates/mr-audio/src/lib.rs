@@ -26,7 +26,7 @@ pub use format::{StreamFormat, TARGET_SAMPLE_RATE};
 pub use mic::MicSource;
 #[cfg(any(test, feature = "mock"))]
 pub use mock::MockAudioSource;
-pub use recorder::{host_time_offset_ms, Recorder, RecorderStats};
+pub use recorder::{host_time_offset_ms, Recorder, RecorderStats, SyncProbe};
 pub use resample::Resampler16k;
 pub use sink::{CaptureReader, CaptureSink};
 pub use source::AudioSource;

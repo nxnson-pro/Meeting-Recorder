@@ -19,6 +19,8 @@ pub struct Settings {
     pub glossary: String,
     /// Proofread the transcript with the local LLM before the note is written.
     pub correct_transcript: bool,
+    /// Transcribe (and pre-summarise) while recording, so the note is ready soon after stop.
+    pub live_processing: bool,
     /// Ollama model used for proofreading and the meeting note.
     pub llm_model: String,
     /// Meeting apps whose calls are detected (consent is asked every time).
@@ -37,6 +39,7 @@ impl Default for Settings {
         Self {
             glossary: String::new(),
             correct_transcript: true,
+            live_processing: true,
             llm_model: DEFAULT_MODEL.to_owned(),
             watch_apps: TapMode::MEETING_APPS.to_vec(),
             my_name: String::new(),
@@ -151,6 +154,7 @@ pub async fn get_settings(store: State<'_, SettingsStore>) -> Result<Settings, S
 pub struct SettingsPatch {
     pub glossary: Option<String>,
     pub correct_transcript: Option<bool>,
+    pub live_processing: Option<bool>,
     pub llm_model: Option<String>,
     pub watch_apps: Option<Vec<TapMode>>,
     pub my_name: Option<String>,
@@ -164,6 +168,9 @@ impl Settings {
         }
         if let Some(c) = patch.correct_transcript {
             self.correct_transcript = c;
+        }
+        if let Some(l) = patch.live_processing {
+            self.live_processing = l;
         }
         if let Some(m) = patch.llm_model {
             self.llm_model = m;
@@ -259,6 +266,21 @@ mod tests {
         );
         let p: SettingsPatch = serde_json::from_str(r#"{"llmModel":"gemma3:4b"}"#).unwrap();
         assert_eq!(base.patched(p).glossary, "Lan");
+    }
+
+    #[test]
+    fn live_processing_defaults_on_and_can_be_patched() {
+        assert!(Settings::default().live_processing);
+        let old: Settings = serde_json::from_str(r#"{"correctTranscript":false}"#).unwrap();
+        assert!(old.live_processing, "old settings files read as on");
+        let p: SettingsPatch = serde_json::from_str(r#"{"liveProcessing":false}"#).unwrap();
+        let off = Settings::default().patched(p);
+        assert!(!off.live_processing);
+        assert!(off.correct_transcript, "other fields untouched");
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(json.contains("\"liveProcessing\":false"), "{json}");
+        let p: SettingsPatch = serde_json::from_str(r#"{"glossary":"x"}"#).unwrap();
+        assert!(!off.patched(p).live_processing);
     }
 
     #[test]

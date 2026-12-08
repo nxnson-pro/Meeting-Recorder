@@ -92,9 +92,20 @@ pub fn run_once(
                 }
             }
         }
+        remove_live_cache(&root.join(id.as_str()));
     }
     let _ = std::fs::write(state_file, now.to_rfc3339());
     moved
+}
+
+/// `live/` only caches work on the audio: useless once the audio is gone (not trashed).
+fn remove_live_cache(dir: &Path) {
+    let live = dir.join(mr_ai::incremental::LIVE_DIR);
+    if live.is_dir() && !live.is_symlink() {
+        if let Err(e) = std::fs::remove_dir_all(&live) {
+            eprintln!("retention: cannot remove {}: {e}", live.display());
+        }
+    }
 }
 
 fn records(root: &Path) -> Vec<MeetingRecord> {
@@ -146,7 +157,8 @@ mod tests {
     ) {
         let dir = root.join(id);
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["mic.wav", "system.wav", "transcript.txt"] {
+        std::fs::create_dir_all(dir.join("live")).unwrap();
+        for f in ["mic.wav", "system.wav", "transcript.txt", "live/mic.jsonl"] {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
         let ended = now - chrono::Duration::days(ended_days_ago);
@@ -211,6 +223,13 @@ mod tests {
             "unprocessed audio is kept"
         );
         assert!(root.join("2026-12-01_090000_recent/mic.wav").exists());
+        assert!(
+            !root.join("2026-10-01_090000_old-done/live").exists(),
+            "live cache goes with the audio"
+        );
+        assert!(root
+            .join("2026-10-02_090000_old-failed/live/mic.jsonl")
+            .exists());
         assert!(state.exists());
     }
 

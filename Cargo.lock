@@ -2535,9 +2535,11 @@ name = "mr-platform"
 version = "0.2.2"
 dependencies = [
  "cpal",
+ "libc",
  "mr-audio",
  "serde",
  "thiserror 2.0.21",
+ "windows",
  "winreg 0.55.0",
 ]
 

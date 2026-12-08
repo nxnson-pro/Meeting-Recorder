@@ -7,6 +7,7 @@ import vietQr from "./assets/vietqr.png";
 type AppSettings = {
   glossary: string;
   correctTranscript: boolean;
+  liveProcessing: boolean;
   llmModel: string;
   watchApps: string[];
   myName: string;
@@ -169,6 +170,17 @@ function AccuracySettings({ onError }: { onError: (e: string) => void }) {
         />{" "}
         AI sửa chính tả, dấu câu và từ nghe nhầm trong transcript (bản gốc vẫn được giữ, xem ở tab “Bản gốc”)
       </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={saved.liveProcessing}
+          onChange={(e) => save({ liveProcessing: e.target.checked })}
+        />{" "}
+        Xử lý trong lúc ghi âm
+      </label>
+      <p className="muted">
+        Chép lời và tóm tắt dần khi đang họp, dừng ghi là có ghi chú sau 1–3 phút. Tắt nếu máy yếu hoặc ghi âm bị giật.
+      </p>
       <p className="muted">
         Nhận dạng giọng nói dùng beam search và ngữ cảnh câu trước để chính xác hơn (chậm hơn khoảng 1,5–2 lần so với
         trước).
