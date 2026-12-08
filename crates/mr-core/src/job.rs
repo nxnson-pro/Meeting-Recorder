@@ -91,6 +91,10 @@ pub struct MeetingMeta {
     /// Meeting app the call came from ("Zoom", "Microsoft Teams"…), if known.
     #[serde(default)]
     pub source_app: Option<String>,
+    /// The next transcription must not reuse anything from `live/` (a re-run): the job
+    /// deletes it (under the heavy lock) before transcribing and clears this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_transcript: bool,
 }
 
 impl MeetingMeta {

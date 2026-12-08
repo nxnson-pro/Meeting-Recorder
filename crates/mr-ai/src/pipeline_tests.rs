@@ -246,3 +246,58 @@ fn tail_words_cuts_at_a_word_boundary() {
     assert_eq!(crate::tail_words("một hai ba bốn", 6), "ba bốn");
     assert_eq!(crate::tail_words("abcdefgh", 3), "fgh");
 }
+
+/// whisper that loops a YouTube outro over the chunk whenever it is given context.
+struct ContextLooper {
+    contexts: Vec<String>,
+}
+impl Transcriber for ContextLooper {
+    fn transcribe(&mut self, pcm: &[f32], context: &str) -> Result<Vec<RawSegment>> {
+        self.contexts.push(context.to_owned());
+        let len = (pcm.len() / SAMPLES_PER_MS) as Millis;
+        if context.is_empty() {
+            return Ok(vec![RawSegment {
+                start_ms: 0,
+                end_ms: len,
+                text: "Bên admin đẩy qua quota thì mình tính theo hợp đồng".into(),
+            }]);
+        }
+        Ok((0..len / 2_000)
+            .map(|i| RawSegment {
+                start_ms: i * 2_000,
+                end_ms: i * 2_000 + 2_000,
+                text: "Hãy subscribe cho kênh Gõ Để không bỏ lỡ nhé".into(),
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn a_chunk_lost_to_an_outro_loop_is_retried_without_context() {
+    let pcm = vec![0.1f32; 60_000 * SAMPLES_PER_MS];
+    let chunks = [Chunk {
+        start_ms: 0,
+        end_ms: 60_000,
+    }];
+    let mut whisper = ContextLooper {
+        contexts: Vec::new(),
+    };
+    let raw = transcribe_chunk(&mut whisper, &pcm, 0, &chunks, 0, "câu trước đó").unwrap();
+    assert_eq!(whisper.contexts, ["câu trước đó", ""]);
+    assert_eq!(raw.len(), 1);
+    assert!(raw[0].text.starts_with("Bên admin"));
+}
+
+#[test]
+fn a_chunk_with_real_speech_is_not_retried() {
+    let pcm = vec![0.1f32; 60_000 * SAMPLES_PER_MS];
+    let chunks = [Chunk {
+        start_ms: 0,
+        end_ms: 60_000,
+    }];
+    let mut whisper = ContextLooper {
+        contexts: Vec::new(),
+    };
+    transcribe_chunk(&mut whisper, &pcm, 0, &chunks, 0, "").unwrap();
+    assert_eq!(whisper.contexts, [""]);
+}

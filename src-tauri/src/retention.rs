@@ -177,6 +177,7 @@ mod tests {
             meeting_type: Default::default(),
             speaker_names: Default::default(),
             source_app: None,
+            fresh_transcript: false,
         };
         let id = MeetingId::parse(id).unwrap();
         crate::recording::write_meta(root, &id, &meta).unwrap();

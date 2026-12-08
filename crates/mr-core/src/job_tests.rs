@@ -18,7 +18,22 @@ fn meta(status: JobStatus) -> MeetingMeta {
         meeting_type: Default::default(),
         speaker_names: Default::default(),
         source_app: None,
+        fresh_transcript: false,
     }
+}
+
+#[test]
+fn fresh_transcript_flag_defaults_off_and_is_written_only_when_set() {
+    let m = meta(JobStatus::Recorded);
+    let json = m.to_json().unwrap();
+    assert!(!json.contains("fresh_transcript"), "{json}");
+    assert!(!MeetingMeta::from_json(&json).unwrap().fresh_transcript);
+    let rerun = MeetingMeta {
+        fresh_transcript: true,
+        ..m
+    };
+    let back = MeetingMeta::from_json(&rerun.to_json().unwrap()).unwrap();
+    assert!(back.fresh_transcript);
 }
 
 #[test]

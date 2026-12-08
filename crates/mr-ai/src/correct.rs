@@ -77,11 +77,16 @@ pub struct ProofreadCache {
     lines: BTreeMap<String, String>,
 }
 
+/// A proofreading cache file larger than this is ignored (a meeting has far fewer lines).
+pub const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+
 impl ProofreadCache {
-    /// Reads `path`; a missing or unreadable file gives an empty cache.
+    /// Reads `path`; a missing, unreadable or oversized file gives an empty cache.
     pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
+        let small = fs::metadata(path).is_ok_and(|m| m.len() <= MAX_CACHE_BYTES);
+        small
+            .then(|| fs::read_to_string(path).ok())
+            .flatten()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
@@ -302,6 +307,31 @@ pub fn acceptable(original: &str, fixed: &str, glossary: &str) -> bool {
         && wo.abs_diff(wf) <= max_word_delta
 }
 
+/// Bounds one proofreading run (while recording, so the heavy slot is released regularly).
+pub struct BatchLimit<'a> {
+    /// Checked before each batch; when true the run ends with [`AiError::Cancelled`].
+    pub should_stop: &'a dyn Fn() -> bool,
+    /// At most this many LLM calls; the other lines stay uncached for the next run.
+    pub max_batches: usize,
+    /// Send the run's last call with `last_call` (the model is unloaded after it).
+    pub unload_after: bool,
+}
+
+impl BatchLimit<'static> {
+    /// No stop, no cap, the model stays loaded.
+    pub fn unbounded() -> Self {
+        Self {
+            should_stop: &never,
+            max_batches: usize::MAX,
+            unload_after: false,
+        }
+    }
+}
+
+fn never() -> bool {
+    false
+}
+
 /// Proofreads `segments`; returns the corrected copy (same length, same order).
 pub fn correct_segments(
     segments: &[Segment],
@@ -309,29 +339,62 @@ pub fn correct_segments(
     model: &mut dyn ChatModel,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Vec<Segment>, CorrectionStats)> {
-    let (out, stats, _) = correct_batches(segments, &batches(segments), glossary, model, progress)?;
-    Ok((out, stats))
+    let limit = BatchLimit::unbounded();
+    let run = correct_batches(
+        segments,
+        &batches(segments),
+        glossary,
+        model,
+        &limit,
+        progress,
+    )?;
+    Ok((run.out, run.stats))
+}
+
+/// Cache keys of `segments` and which of them `cache` lacks.
+fn cache_needs(
+    segments: &[Segment],
+    glossary: &str,
+    model_name: &str,
+    cache: &ProofreadCache,
+) -> (Vec<String>, Vec<bool>) {
+    let keys: Vec<String> = segments
+        .iter()
+        .map(|s| ProofreadCache::key(s, glossary, model_name))
+        .collect();
+    let needs = keys.iter().map(|k| cache.get(k).is_none()).collect();
+    (keys, needs)
+}
+
+/// LLM calls [`correct_segments_cached`] would make for `segments` without a cap.
+pub fn pending_batches(
+    segments: &[Segment],
+    glossary: &str,
+    model_name: &str,
+    cache: &ProofreadCache,
+) -> usize {
+    let (_, needs) = cache_needs(segments, glossary, model_name, cache);
+    batches_for(segments, &needs).len()
 }
 
 /// [`correct_segments`] that takes lines found in `cache` from it and sends only the others
-/// (with their neighbours as context). Lines the model answered for are added to `cache`;
-/// lines of a failed batch are not, so they are retried next time.
+/// (with their neighbours as context), within `limit`. Lines the model answered for are
+/// added to `cache` (also when the run is stopped); lines of a failed batch are not, so they
+/// are retried next time.
 pub fn correct_segments_cached(
     segments: &[Segment],
     glossary: &str,
     model: &mut dyn ChatModel,
     cache: &mut ProofreadCache,
+    limit: &BatchLimit<'_>,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Vec<Segment>, CorrectionStats)> {
     let model_name = model.model_name().to_owned();
-    let keys: Vec<String> = segments
-        .iter()
-        .map(|s| ProofreadCache::key(s, glossary, &model_name))
-        .collect();
-    let needs: Vec<bool> = keys.iter().map(|k| cache.get(k).is_none()).collect();
-    let batches = batches_for(segments, &needs);
-    let (mut out, mut stats, answered) =
-        correct_batches(segments, &batches, glossary, model, progress)?;
+    let (keys, needs) = cache_needs(segments, glossary, &model_name, cache);
+    let mut batches = batches_for(segments, &needs);
+    batches.truncate(limit.max_batches);
+    let run = correct_batches(segments, &batches, glossary, model, limit, progress)?;
+    let (mut out, mut stats, answered) = (run.out, run.stats, run.answered);
     for (i, key) in keys.into_iter().enumerate() {
         if let Some(cached) = cache.get(&key) {
             if cached != segments[i].text {
@@ -342,30 +405,51 @@ pub fn correct_segments_cached(
             cache.insert(key, out[i].text.clone());
         }
     }
+    if run.stopped {
+        return Err(AiError::Cancelled);
+    }
     Ok((out, stats))
 }
 
-/// Runs the LLM on `batches` of `segments`. Also returns which lines were in a batch whose
-/// output was usable.
+/// What [`correct_batches`] did.
+struct BatchRun {
+    out: Vec<Segment>,
+    stats: CorrectionStats,
+    /// Lines that were in a batch whose output was usable.
+    answered: Vec<bool>,
+    /// `limit.should_stop` ended the run early.
+    stopped: bool,
+}
+
+/// Runs the LLM on `batches` of `segments` (the cap of `limit` is the caller's).
 fn correct_batches(
     segments: &[Segment],
     batches: &[Range<usize>],
     glossary: &str,
     model: &mut dyn ChatModel,
+    limit: &BatchLimit<'_>,
     progress: &mut dyn FnMut(u32, u32),
-) -> Result<(Vec<Segment>, CorrectionStats, Vec<bool>)> {
-    let mut out = segments.to_vec();
-    let mut answered = vec![false; segments.len()];
-    let mut stats = CorrectionStats {
-        lines: segments.len(),
-        ..Default::default()
+) -> Result<BatchRun> {
+    let mut run = BatchRun {
+        out: segments.to_vec(),
+        stats: CorrectionStats {
+            lines: segments.len(),
+            ..Default::default()
+        },
+        answered: vec![false; segments.len()],
+        stopped: false,
     };
     let total = batches.len() as u32;
     progress(0, total);
     let schema = schema();
     for (n, batch) in batches.iter().enumerate() {
+        if (limit.should_stop)() {
+            run.stopped = true;
+            break;
+        }
         let msgs = messages(segments, batch, glossary);
-        let parsed = match model.chat(&msgs, &schema, false) {
+        let last = limit.unload_after && n + 1 == batches.len();
+        let parsed = match model.chat(&msgs, &schema, last) {
             Ok(raw) if raw.len() <= mr_core::mapreduce::MAX_LLM_OUTPUT_BYTES => {
                 serde_json::from_str::<Output>(&raw).ok()
             }
@@ -375,30 +459,39 @@ fn correct_batches(
             Err(_) => None,
         };
         match parsed {
-            Some(output) => {
-                answered[batch.clone()].fill(true);
-                for l in output.lines {
-                    if !batch.contains(&l.i) {
-                        continue; // context line or invented index
-                    }
-                    let original = &segments[l.i].text;
-                    let fixed = strip_echo(&l.text);
-                    if fixed == original.trim() {
-                        continue;
-                    }
-                    if acceptable(original, fixed, glossary) {
-                        out[l.i].text = fixed.to_owned();
-                        stats.changed += 1;
-                    } else {
-                        stats.rejected += 1;
-                    }
-                }
-            }
-            None => stats.failed_batches += 1,
+            Some(output) => apply_output(&mut run, segments, batch, output, glossary),
+            None => run.stats.failed_batches += 1,
         }
         progress(n as u32 + 1, total);
     }
-    Ok((out, stats, answered))
+    Ok(run)
+}
+
+/// Takes the acceptable corrections of one batch's output.
+fn apply_output(
+    run: &mut BatchRun,
+    segments: &[Segment],
+    batch: &Range<usize>,
+    output: Output,
+    glossary: &str,
+) {
+    run.answered[batch.clone()].fill(true);
+    for l in output.lines {
+        if !batch.contains(&l.i) {
+            continue; // context line or invented index
+        }
+        let original = &segments[l.i].text;
+        let fixed = strip_echo(&l.text);
+        if fixed == original.trim() {
+            continue;
+        }
+        if acceptable(original, fixed, glossary) {
+            run.out[l.i].text = fixed.to_owned();
+            run.stats.changed += 1;
+        } else {
+            run.stats.rejected += 1;
+        }
+    }
 }
 
 /// Proofreads `transcript.json` in `dir` once: keeps the original as `transcript.raw.*`
@@ -431,7 +524,10 @@ pub fn correct_meeting_cached(
     let segments: Vec<Segment> =
         serde_json::from_str(&json).map_err(|e| AiError::Llm(format!("transcript.json: {e}")))?;
     let (fixed, stats) = match cache {
-        Some(cache) => correct_segments_cached(&segments, glossary, model, cache, progress)?,
+        Some(cache) => {
+            let limit = BatchLimit::unbounded();
+            correct_segments_cached(&segments, glossary, model, cache, &limit, progress)?
+        }
         None => correct_segments(&segments, glossary, model, progress)?,
     };
     // Backup first: if we crash after this, the raw files exist and the meeting counts as
@@ -453,13 +549,17 @@ mod tests {
         outputs: Vec<std::result::Result<String, AiError>>,
         prompts: Vec<String>,
     }
+    thread_local! {
+        static LASTS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     impl ChatModel for Scripted {
         fn chat(
             &mut self,
             messages: &[ChatMessage],
             _schema: &Value,
-            _last: bool,
+            last: bool,
         ) -> Result<String> {
+            LASTS.with(|l| l.borrow_mut().push(last));
             self.prompts.push(messages[1].content.clone());
             if self.outputs.is_empty() {
                 return Err(AiError::Llm("no output".into()));
@@ -680,8 +780,15 @@ mod tests {
             )],
             prompts: vec![],
         };
-        let (out, stats) =
-            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        let (out, stats) = correct_segments_cached(
+            &segs,
+            "",
+            &mut m,
+            &mut cache,
+            &BatchLimit::unbounded(),
+            &mut |_, _| {},
+        )
+        .unwrap();
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -710,8 +817,15 @@ mod tests {
         assert_eq!(cache.len(), 6);
 
         // everything cached now: no call at all
-        let (again, _) =
-            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        let (again, _) = correct_segments_cached(
+            &segs,
+            "",
+            &mut m,
+            &mut cache,
+            &BatchLimit::unbounded(),
+            &mut |_, _| {},
+        )
+        .unwrap();
         assert_eq!(again, out);
         assert_eq!(m.prompts.len(), 1);
     }
@@ -724,12 +838,26 @@ mod tests {
             outputs: vec![Ok("không phải JSON".into()), Ok(r#"{"lines":[]}"#.into())],
             prompts: vec![],
         };
-        let (_, stats) =
-            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        let (_, stats) = correct_segments_cached(
+            &segs,
+            "",
+            &mut m,
+            &mut cache,
+            &BatchLimit::unbounded(),
+            &mut |_, _| {},
+        )
+        .unwrap();
         assert_eq!(stats.failed_batches, 1);
         assert!(cache.is_empty(), "a failed batch is retried next time");
-        let (out, _) =
-            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        let (out, _) = correct_segments_cached(
+            &segs,
+            "",
+            &mut m,
+            &mut cache,
+            &BatchLimit::unbounded(),
+            &mut |_, _| {},
+        )
+        .unwrap();
         assert_eq!(out, segs);
         assert_eq!(
             cache.len(),
@@ -788,5 +916,83 @@ mod tests {
             .unwrap()
             .contains("Xin chào."));
         assert!(dir.path().join(RAW_JSON).exists());
+    }
+
+    /// Lines long enough that each one is its own batch.
+    fn one_per_batch(n: u64) -> Vec<Segment> {
+        (0..n)
+            .map(|i| seg(i, &format!("{i} {}", "chu ".repeat(BATCH_CHARS / 4))))
+            .collect()
+    }
+
+    fn keep_all(n: usize) -> Vec<std::result::Result<String, AiError>> {
+        (0..n).map(|_| Ok(r#"{"lines":[]}"#.to_owned())).collect()
+    }
+
+    #[test]
+    fn stop_between_batches_keeps_what_was_answered() {
+        let segs = one_per_batch(3);
+        let mut cache = ProofreadCache::default();
+        let mut m = Scripted {
+            outputs: keep_all(3),
+            prompts: vec![],
+        };
+        let calls = std::cell::Cell::new(0);
+        let stop_after_one = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        };
+        let limit = BatchLimit {
+            should_stop: &stop_after_one,
+            ..BatchLimit::unbounded()
+        };
+        let r = correct_segments_cached(&segs, "", &mut m, &mut cache, &limit, &mut |_, _| {});
+        assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
+        assert_eq!(m.prompts.len(), 1);
+        assert_eq!(cache.len(), 1, "the answered batch is cached");
+        assert_eq!(pending_batches(&segs, "", "scripted", &cache), 2);
+    }
+
+    #[test]
+    fn batches_per_run_are_capped_and_the_last_one_can_unload() {
+        let segs = one_per_batch(5);
+        let mut cache = ProofreadCache::default();
+        let mut m = Scripted {
+            outputs: keep_all(5),
+            prompts: vec![],
+        };
+        assert_eq!(pending_batches(&segs, "", "scripted", &cache), 5);
+        LASTS.with(|l| l.borrow_mut().clear());
+        let limit = BatchLimit {
+            max_batches: 2,
+            unload_after: true,
+            ..BatchLimit::unbounded()
+        };
+        correct_segments_cached(&segs, "", &mut m, &mut cache, &limit, &mut |_, _| {}).unwrap();
+        assert_eq!(m.prompts.len(), 2);
+        assert_eq!(LASTS.with(|l| l.borrow().clone()), [false, true]);
+        assert_eq!(pending_batches(&segs, "", "scripted", &cache), 3);
+        // unbounded runs never unload (the summary follows)
+        LASTS.with(|l| l.borrow_mut().clear());
+        correct_segments_cached(
+            &segs,
+            "",
+            &mut m,
+            &mut cache,
+            &BatchLimit::unbounded(),
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(LASTS.with(|l| l.borrow().clone()), [false; 3]);
+        assert_eq!(pending_batches(&segs, "", "scripted", &cache), 0);
+    }
+
+    #[test]
+    fn oversized_cache_file_loads_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("proofread.json");
+        let f = fs::File::create(&p).unwrap();
+        f.set_len(MAX_CACHE_BYTES + 1).unwrap();
+        assert!(ProofreadCache::load(&p).is_empty());
     }
 }

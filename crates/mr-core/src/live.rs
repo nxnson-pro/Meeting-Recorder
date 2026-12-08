@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Millis;
+use crate::text::without_control_chars;
 use crate::transcript::{offset_segments, RawSegment, Segment, Speaker};
 
 /// One committed chunk of a track (one line of `live/<track>.jsonl`).
@@ -13,6 +14,10 @@ pub struct CommittedChunk {
     pub end_ms: Millis,
     pub raw: Vec<RawSegment>,
     pub ctx: String,
+    /// The next window's first chunk keeps only segments whose midpoint is at or after this
+    /// (set when this chunk overlaps the next one: a forced or interrupted hard split).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cut_ms: Option<Millis>,
 }
 
 impl CommittedChunk {
@@ -24,12 +29,14 @@ impl CommittedChunk {
             end_ms: to,
             raw: Vec::new(),
             ctx: ctx.to_owned(),
+            next_cut_ms: None,
         }
     }
 }
 
 /// Parses a track's JSONL. Unparseable lines (a write cut by a crash) and lines that would
-/// move the cursor backwards are skipped.
+/// move the cursor backwards are skipped; control characters in `ctx` are dropped (it goes
+/// into whisper's prompt).
 ///
 /// `start_ms` is where the chunk's audio starts (segments are relative to it) and `end_ms`
 /// is where the next window starts; `raw` is already trimmed of overlap audio and `ctx` is
@@ -37,9 +44,10 @@ impl CommittedChunk {
 pub fn parse_jsonl(text: &str) -> Vec<CommittedChunk> {
     let mut out: Vec<CommittedChunk> = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(c) = serde_json::from_str::<CommittedChunk>(line) else {
+        let Ok(mut c) = serde_json::from_str::<CommittedChunk>(line) else {
             continue;
         };
+        c.ctx = without_control_chars(&c.ctx);
         let ordered = out
             .last()
             .is_none_or(|p| c.start_ms >= p.start_ms && c.end_ms >= p.end_ms);
@@ -59,6 +67,8 @@ pub struct TrackProgress {
     pub context: String,
     /// Lines so far.
     pub chunks: usize,
+    /// Lower cut for the next window's first chunk ([`CommittedChunk::next_cut_ms`]).
+    pub cut_ms: Option<Millis>,
 }
 
 impl TrackProgress {
@@ -67,6 +77,7 @@ impl TrackProgress {
             cursor_ms: l.end_ms,
             context: l.ctx.clone(),
             chunks: lines.len(),
+            cut_ms: l.next_cut_ms,
         })
     }
 }
@@ -133,6 +144,7 @@ mod tests {
                 })
                 .collect(),
             ctx: ctx.into(),
+            next_cut_ms: None,
         }
     }
 
@@ -192,9 +204,32 @@ mod tests {
             TrackProgress {
                 cursor_ms: 25_000,
                 context: "a".into(),
-                chunks: 2
+                chunks: 2,
+                cut_ms: None,
             }
         );
+        // a forced cut is carried to the next window
+        let mut forced = line(25_000, 90_000, &["b"], "b");
+        forced.next_cut_ms = Some(90_500);
+        let p = TrackProgress::from_lines(&[lines[0].clone(), forced]);
+        assert_eq!((p.cursor_ms, p.cut_ms), (90_000, Some(90_500)));
+    }
+
+    #[test]
+    fn lines_without_a_cut_field_parse() {
+        let old = r#"{"start_ms":0,"end_ms":10,"raw":[],"ctx":"a"}"#;
+        assert_eq!(parse_jsonl(old), [line(0, 10, &[], "a")]);
+        let json = serde_json::to_string(&line(0, 10, &[], "a")).unwrap();
+        assert!(!json.contains("next_cut_ms"), "{json}");
+    }
+
+    #[test]
+    fn control_chars_in_ctx_are_dropped() {
+        let text = "{\"start_ms\":0,\"end_ms\":10,\"raw\":[],\"ctx\":\"a\\u0000b\\u001bc\\nd\"}\n";
+        let lines = parse_jsonl(text);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ctx, "a b c d");
+        assert_eq!(TrackProgress::from_lines(&lines).context, "a b c d");
     }
 
     #[test]

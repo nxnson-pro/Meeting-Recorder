@@ -170,6 +170,7 @@ mod tests {
             meeting_type: Default::default(),
             speaker_names: Default::default(),
             source_app: None,
+            fresh_transcript: false,
         };
         crate::recording::write_meta(root, &id, &meta).unwrap();
         std::fs::write(

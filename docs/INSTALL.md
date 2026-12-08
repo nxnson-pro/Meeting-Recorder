@@ -61,7 +61,7 @@ Nếu lỡ bấm từ chối: **System Settings → Privacy & Security → Micro
 
 - Khi bạn vào cuộc gọi Teams, Zoom, Google Meet (Chrome, Edge, Firefox, Arc, Brave, Cốc Cốc — chưa hỗ trợ Safari) hoặc Zalo, app hiện hộp **“Ghi âm cuộc họp này?”** → bấm **Ghi âm** (không bấm gì thì hộp tự đóng và không ghi). Hoặc tự bấm **Bắt đầu ghi âm** trên thanh menu.
 - Kết thúc cuộc họp → app tự tạo transcript rồi biên bản họp (vài phút, tuỳ độ dài). Có thông báo khi xong.
-- **Xử lý trong lúc ghi âm** (*AI & cài đặt*, bật sẵn): app chép lời và tóm tắt dần khi đang họp, dừng ghi là có ghi chú sau 1–3 phút. Tắt nếu máy yếu hoặc ghi âm bị giật (khi đó mọi việc chạy sau khi dừng ghi như trước).
+- **Xử lý trong lúc ghi âm** (*AI & cài đặt*, bật sẵn trên Mac, tắt sẵn trên Windows): app chép lời và tóm tắt dần khi đang họp, dừng ghi là có ghi chú sau 1–3 phút. Tắt nếu máy yếu hoặc ghi âm bị giật (khi đó mọi việc chạy sau khi dừng ghi như trước).
 - Xem lại ở **Lịch sử cuộc họp…**: tab *Ghi chú*, *Transcript*, *Bản gốc* (transcript trước khi AI sửa chính tả).
 - **Tìm kiếm**: ô tìm ở đầu danh sách tìm trong tên, ghi chú và transcript của mọi cuộc họp (gõ không dấu cũng được); bấm kết quả để nhảy tới đúng chỗ.
 - **Nghe lại**: ở tab *Transcript*, bấm ▶ trước một câu để nghe lại đoạn đó (khi file ghi âm còn, tức trong 30 ngày).

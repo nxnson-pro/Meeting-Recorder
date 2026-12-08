@@ -205,13 +205,31 @@ pub fn trim_overlap(segments: Vec<RawSegment>, chunks: &[Chunk], index: usize) -
     segments
         .into_iter()
         .filter(|s| {
-            let mid = chunk
-                .start_ms
-                .saturating_add(s.start_ms)
-                .saturating_add(s.end_ms.saturating_sub(s.start_ms) / 2);
+            let mid = midpoint(chunk.start_ms, s);
             lower.is_none_or(|cut| mid >= cut) && upper.is_none_or(|cut| mid < cut)
         })
         .collect()
+}
+
+/// The lower half of [`trim_overlap`] for a chunk starting at `chunk_start_ms` whose previous
+/// (overlapping) chunk was planned in an earlier window: keeps segments whose midpoint is at
+/// or after `cut_ms`.
+pub fn trim_before(
+    segments: Vec<RawSegment>,
+    chunk_start_ms: Millis,
+    cut_ms: Millis,
+) -> Vec<RawSegment> {
+    segments
+        .into_iter()
+        .filter(|s| midpoint(chunk_start_ms, s) >= cut_ms)
+        .collect()
+}
+
+/// Timeline midpoint of a chunk-relative segment.
+fn midpoint(chunk_start_ms: Millis, s: &RawSegment) -> Millis {
+    chunk_start_ms
+        .saturating_add(s.start_ms)
+        .saturating_add(s.end_ms.saturating_sub(s.start_ms) / 2)
 }
 
 /// How far [`plan_closed_chunks`] may commit.
@@ -248,6 +266,10 @@ pub struct ClosedPlan {
     pub next: Option<Chunk>,
     /// Start of the next window (everything before it is done).
     pub next_cursor: Millis,
+    /// Set when `next` overlaps the last committed chunk (a forced hard split): the next
+    /// window starts at `next`'s start and its first chunk keeps only segments from this cut
+    /// on ([`trim_before`]), as [`trim_overlap`] does in batch.
+    pub next_cut: Option<Millis>,
 }
 
 /// Plans the window `[window_start, available_ms)` of a growing track (see [`plan_chunks`])
@@ -256,7 +278,7 @@ pub struct ClosedPlan {
 /// `Open`: a chunk is closed once a non-overlapping chunk follows it and it ends at least
 /// `guard_ms` before `available_ms`; the trailing chunk (or hard-split run) only when it is
 /// at least `min_commit_ms` long and followed by `guard_ms` of silence; a hard-split run
-/// over `force_ms` commits all but its last piece and resumes at the overlap cut.
+/// over `force_ms` commits all but its last piece (see [`ClosedPlan::next_cut`]).
 /// `Final`: everything; from `window_start == 0` this equals [`plan_chunks`].
 pub fn plan_closed_chunks(
     voiced_abs: &[(Millis, Millis)],
@@ -266,6 +288,61 @@ pub fn plan_closed_chunks(
     config: &ChunkConfig,
 ) -> Result<ClosedPlan> {
     let total = available_ms.saturating_sub(window_start);
+    let (packed, padded) = plan_window(voiced_abs, window_start, total, config)?;
+    let (count, guard) = match mode {
+        CloseMode::Final => (padded.len(), 0),
+        CloseMode::Open {
+            guard_ms,
+            min_commit_ms,
+            force_ms,
+        } => {
+            let count = open_commit_count(
+                &packed,
+                &padded,
+                total,
+                guard_ms,
+                min_commit_ms,
+                force_ms,
+                config.max_ms,
+            );
+            (count, guard_ms)
+        }
+    };
+    let shift = |c: &Chunk| Chunk {
+        start_ms: c.start_ms + window_start,
+        end_ms: c.end_ms + window_start,
+    };
+    let chunks: Vec<Chunk> = padded[..count].iter().map(shift).collect();
+    let next = padded.get(count).map(shift);
+    let next_cursor = next.map_or_else(
+        || {
+            let done = chunks.last().map_or(0, |c| c.end_ms);
+            window_start
+                .max(available_ms.saturating_sub(guard))
+                .max(done)
+        },
+        |n| n.start_ms,
+    );
+    let next_cut = chunks
+        .last()
+        .zip(next)
+        .and_then(|(c, n)| overlap_cut(c, &n));
+    Ok(ClosedPlan {
+        chunks,
+        next,
+        next_cursor,
+        next_cut,
+    })
+}
+
+/// Packed and padded chunks of a window of `total` ms (window-relative).
+fn plan_window(
+    voiced_abs: &[(Millis, Millis)],
+    window_start: Millis,
+    total: Millis,
+    config: &ChunkConfig,
+) -> Result<(Vec<Chunk>, Vec<Chunk>)> {
+    validate(config)?;
     let relative: Vec<(Millis, Millis)> = voiced_abs
         .iter()
         .map(|&(s, e)| {
@@ -275,46 +352,15 @@ pub fn plan_closed_chunks(
             )
         })
         .collect();
-    validate(config)?;
-    let packed = pack(
-        &normalize_regions(&relative, total, config.min_gap_ms),
-        config,
-    );
+    let regions = normalize_regions(&relative, total, config.min_gap_ms);
+    let packed = pack(&regions, config);
     let padded = pad(&packed, total, config);
-    let (count, guard, cut) = match mode {
-        CloseMode::Final => (padded.len(), 0, None),
-        CloseMode::Open {
-            guard_ms,
-            min_commit_ms,
-            force_ms,
-        } => {
-            let (count, cut) =
-                open_commit_count(&packed, &padded, total, guard_ms, min_commit_ms, force_ms);
-            (count, guard_ms, cut)
-        }
-    };
-    let shift = |c: &Chunk| Chunk {
-        start_ms: c.start_ms + window_start,
-        end_ms: c.end_ms + window_start,
-    };
-    let chunks: Vec<Chunk> = padded[..count].iter().map(shift).collect();
-    let next = padded.get(count).map(shift);
-    let next_cursor = match (cut, next) {
-        (Some(cut), _) => cut + window_start,
-        (None, Some(n)) => n.start_ms,
-        (None, None) => window_start
-            .max(available_ms.saturating_sub(guard))
-            .max(chunks.last().map_or(0, |c| c.end_ms)),
-    };
-    Ok(ClosedPlan {
-        chunks,
-        next,
-        next_cursor,
-    })
+    Ok((packed, padded))
 }
 
-/// Number of window chunks to commit in `Open` mode, and the overlap cut (window-relative)
-/// to resume at when a long monologue was forced.
+/// Number of window chunks to commit in `Open` mode. A monologue over `force_ms` commits all
+/// but its last hard-split piece. A trailing run is closed once it is long enough, or once the
+/// track is `max_ms` past its start (batch packing could no longer add to it).
 fn open_commit_count(
     packed: &[Chunk],
     padded: &[Chunk],
@@ -322,7 +368,8 @@ fn open_commit_count(
     guard_ms: Millis,
     min_commit_ms: Millis,
     force_ms: Millis,
-) -> (usize, Option<Millis>) {
+    max_ms: Millis,
+) -> usize {
     let overlaps = |i: usize| packed[i + 1].start_ms < packed[i].end_ms;
     let count = (0..packed.len().saturating_sub(1))
         .filter(|&i| !overlaps(i) && padded[i].end_ms.saturating_add(guard_ms) <= total)
@@ -331,25 +378,20 @@ fn open_commit_count(
         .unwrap_or(0);
     // the rest must be one run (a single chunk or hard-split pieces) to be committable
     let Some(last) = packed.len().checked_sub(1) else {
-        return (0, None);
+        return 0;
     };
     if (count..last).any(|i| !overlaps(i)) {
-        return (count, None);
+        return count;
     }
     let span = packed[last].end_ms - packed[count].start_ms;
-    if span >= min_commit_ms && total - packed[last].end_ms >= guard_ms {
-        return (last + 1, None);
+    let settled = span >= min_commit_ms || total - packed[count].start_ms >= max_ms;
+    if settled && total - packed[last].end_ms >= guard_ms {
+        return last + 1;
     }
     if last > count && span > force_ms {
-        return (last, overlap_cut(&padded[last - 1], &padded[last]));
+        return last;
     }
-    (count, None)
-}
-
-/// Where the next window starts after committing `prev` when `next` is planned after it:
-/// `next`'s start, or the overlap cut between hard-split pieces.
-pub fn resume_point(prev: &Chunk, next: &Chunk) -> Millis {
-    overlap_cut(prev, next).unwrap_or(next.start_ms)
+    count
 }
 
 #[cfg(test)]

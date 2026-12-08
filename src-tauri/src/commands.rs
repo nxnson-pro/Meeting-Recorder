@@ -239,8 +239,9 @@ pub async fn rerun_meeting(
     };
     meta.attempts = 0;
     if from == "transcript" {
-        // a new transcript must not reuse chunks or caches from the last one
-        crate::jobs::discard_live(&root.join(id.as_str()));
+        // a new transcript must not reuse chunks or caches from the last one: the job wipes
+        // live/ under the heavy lock (never deleted here, a job may be writing it)
+        meta.fresh_transcript = true;
     }
     write_meta(&root, &id, &meta)?;
     jobs.enqueue(id);

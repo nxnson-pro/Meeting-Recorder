@@ -35,14 +35,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_default();
 
     let t0 = Instant::now();
-    let mut vad = SileroVad::load(&locate(&models, &SILERO_VAD)?)?;
-    let mut whisper = WhisperTranscriber::load(
-        &locate(&models, &WHISPER_TURBO_Q5)?,
-        WhisperOptions {
-            initial_prompt: glossary,
-            ..WhisperOptions::default()
-        },
-    )?;
+    let options = WhisperOptions {
+        initial_prompt: glossary,
+        ..WhisperOptions::default()
+    };
+    let mut vad = SileroVad::load(&locate(&models, &SILERO_VAD)?, options.threads)?;
+    let mut whisper = WhisperTranscriber::load(&locate(&models, &WHISPER_TURBO_Q5)?, options)?;
     eprintln!("models loaded in {:.1}s", t0.elapsed().as_secs_f32());
 
     let t1 = Instant::now();

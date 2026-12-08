@@ -128,8 +128,49 @@ pub fn transcribe_chunk(
             .min(pcm.len())
     };
     let (from, to) = (sample(chunk.start_ms), sample(chunk.end_ms));
-    let raw = transcriber.transcribe(&pcm[from..to], tail_words(previous, CONTEXT_CHARS))?;
+    let slice = &pcm[from..to];
+    let context = tail_words(previous, CONTEXT_CHARS);
+    let mut raw = transcriber.transcribe(slice, context)?;
+    // whisper conditioned on the previous text sometimes loops an outro over a whole chunk of
+    // real speech; one retry without that context usually hears it
+    let chunk_ms = chunk.end_ms.saturating_sub(chunk.start_ms);
+    if !context.is_empty() && lost_to_hallucination(&raw, chunk_ms) {
+        let retry = transcriber.transcribe(slice, "")?;
+        if real_words(&retry) > real_words(&raw) {
+            raw = retry;
+        }
+    }
     Ok(trim_overlap(raw, chunks, index))
+}
+
+/// Shortest chunk worth a retry, and the fewest real words per 10 s of it that pass as heard.
+const RETRY_MIN_CHUNK_MS: Millis = 10_000;
+const RETRY_WORDS_PER_10S: usize = 1;
+
+/// Most of what whisper produced for the chunk is hallucination, and little real text is left.
+fn lost_to_hallucination(raw: &[RawSegment], chunk_ms: Millis) -> bool {
+    let all: usize = raw.iter().map(|r| r.text.split_whitespace().count()).sum();
+    let real = real_words(raw);
+    chunk_ms >= RETRY_MIN_CHUNK_MS
+        && real * 2 < all
+        && real * 10_000 < RETRY_WORDS_PER_10S * chunk_ms as usize
+}
+
+/// Words left after the hallucination filter.
+fn real_words(raw: &[RawSegment]) -> usize {
+    let segments = raw
+        .iter()
+        .map(|r| Segment {
+            speaker: Speaker::Others,
+            start_ms: r.start_ms,
+            end_ms: r.end_ms,
+            text: r.text.clone(),
+        })
+        .collect();
+    filter_hallucinations(segments)
+        .iter()
+        .map(|s| s.text.split_whitespace().count())
+        .sum()
 }
 
 /// whisper context for the chunk after one that produced `raw` (empty if it was silent).
@@ -197,9 +238,19 @@ pub fn write_transcript_files(dir: &Path, segments: &[Segment]) -> Result<()> {
     Ok(())
 }
 
+/// Writes a temporary file next to `path` and renames it over `path`. The temporary file is
+/// never written through a symlink (Unix); the rename replaces a link instead of following it.
 pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, contents)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(&tmp)?.write_all(contents.as_bytes())?;
     fs::rename(&tmp, path)?;
     Ok(())
 }

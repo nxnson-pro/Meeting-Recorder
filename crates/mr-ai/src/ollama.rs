@@ -225,6 +225,20 @@ impl OllamaClient {
             .unwrap_or_default())
     }
 
+    /// Unloads this client's model from memory now (`keep_alive: 0` without a prompt), for
+    /// when the last call of a burst could not say so itself.
+    pub fn unload(&self) -> Result<()> {
+        let body = serde_json::to_vec(&json!({ "model": self.model, "keep_alive": 0 }))
+            .map_err(|e| AiError::Llm(e.to_string()))?;
+        self.request(
+            "POST",
+            "/api/generate",
+            Some(&body),
+            Duration::from_secs(30),
+        )?;
+        Ok(())
+    }
+
     /// Removes this client's model from the local server (`DELETE /api/delete`), freeing its
     /// disk space. Ollama answers 404 if it is not installed.
     pub fn delete(&self) -> Result<()> {
@@ -559,6 +573,20 @@ mod tests {
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /api/pull HTTP/1.0\r\n"), "{req}");
         assert!(req.contains("\"model\":\"qwen3:8b\""), "{req}");
+    }
+
+    #[test]
+    fn unload_asks_to_keep_the_model_zero_seconds() {
+        let (port, h) = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"done\":true}");
+        OllamaClient::new("gemma3:4b", port)
+            .unwrap()
+            .unload()
+            .unwrap();
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /api/generate HTTP/1.0\r\n"), "{req}");
+        assert!(req.contains("\"model\":\"gemma3:4b\""), "{req}");
+        assert!(req.contains("\"keep_alive\":0"), "{req}");
+        assert!(!req.contains("\"prompt\""), "{req}");
     }
 
     #[test]

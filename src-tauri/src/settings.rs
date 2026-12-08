@@ -20,6 +20,8 @@ pub struct Settings {
     /// Proofread the transcript with the local LLM before the note is written.
     pub correct_transcript: bool,
     /// Transcribe (and pre-summarise) while recording, so the note is ready soon after stop.
+    /// Off by default outside macOS: whisper on a CPU-only machine can make capture drop out.
+    #[serde(default = "default_live_processing")]
     pub live_processing: bool,
     /// Ollama model used for proofreading and the meeting note.
     pub llm_model: String,
@@ -39,7 +41,7 @@ impl Default for Settings {
         Self {
             glossary: String::new(),
             correct_transcript: true,
-            live_processing: true,
+            live_processing: default_live_processing(),
             llm_model: DEFAULT_MODEL.to_owned(),
             watch_apps: TapMode::MEETING_APPS.to_vec(),
             my_name: String::new(),
@@ -47,6 +49,11 @@ impl Default for Settings {
             meetings_dir: String::new(),
         }
     }
+}
+
+/// On where whisper runs on the GPU (Metal); a choice elsewhere.
+fn default_live_processing() -> bool {
+    cfg!(target_os = "macos")
 }
 
 impl Settings {
@@ -269,10 +276,14 @@ mod tests {
     }
 
     #[test]
-    fn live_processing_defaults_on_and_can_be_patched() {
-        assert!(Settings::default().live_processing);
+    fn live_processing_defaults_on_mac_only_and_can_be_patched() {
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(Settings::default().live_processing, mac);
         let old: Settings = serde_json::from_str(r#"{"correctTranscript":false}"#).unwrap();
-        assert!(old.live_processing, "old settings files read as on");
+        assert_eq!(
+            old.live_processing, mac,
+            "old settings files read as the default"
+        );
         let p: SettingsPatch = serde_json::from_str(r#"{"liveProcessing":false}"#).unwrap();
         let off = Settings::default().patched(p);
         assert!(!off.live_processing);

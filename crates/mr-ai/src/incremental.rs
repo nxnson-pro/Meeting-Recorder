@@ -1,23 +1,27 @@
 //! Transcription while recording.
 //!
-//! Each step reads the new part of a growing track (`[cursor, available)`), runs VAD, plans
-//! chunks and transcribes only the chunks later audio cannot change
-//! ([`plan_closed_chunks`]). Committed chunks are appended to `<meeting>/live/<track>.jsonl`
-//! (track-relative, without the sync offset, which is known only at stop), so a crash or
-//! restart resumes without transcribing anything twice. At stop,
+//! Each step reads the new part of a growing track (`[cursor, available)`, at most
+//! [`MAX_WINDOW_MS`]), runs VAD, plans chunks and transcribes only the chunks later audio
+//! cannot change ([`plan_closed_chunks`]). Committed chunks are appended to
+//! `<meeting>/live/<track>.jsonl` (track-relative, without the sync offset, which is known
+//! only at stop), so a crash or restart resumes without transcribing anything twice. At stop,
 //! [`transcribe_meeting_incremental`] transcribes the tails and runs the same global passes
 //! as [`transcribe_meeting`](crate::pipeline::transcribe_meeting).
+//!
+//! The result is close to a batch run, not byte-identical: VAD sees windows instead of the
+//! whole file and a long monologue is split where it was forced, so chunk boundaries (and
+//! whisper's wording near them) can differ. Overlap audio is trimmed like batch either way.
 //!
 //! `live/` also holds the proofreading cache (`proofread.json`) and cached map summaries
 //! (`map/`). `info.json` fingerprints everything that changes whisper's output; a mismatch
 //! wipes the folder.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use mr_core::chunking::{
-    plan_closed_chunks, resume_point, Chunk, ChunkConfig, CloseMode, ClosedPlan,
+    overlap_cut, plan_closed_chunks, trim_before, Chunk, ChunkConfig, CloseMode, ClosedPlan,
 };
 use mr_core::clock::Millis;
 use mr_core::live::{
@@ -27,23 +31,28 @@ use mr_core::transcript::{Segment, Speaker};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    chunk_context, finish_segments, replace_transcript, transcribe_chunk, Progress,
-    TranscriptOutput,
+    chunk_context, finish_segments, replace_transcript, transcribe_chunk, transcribe_meeting,
+    Progress, TranscriptOutput,
 };
 use crate::{
-    read_wav_16k_mono_range, sha256_hex, wav_available_ms, AiError, Result, Transcriber,
-    VoiceDetector,
+    is_16k_mono_pcm16_wav, read_wav_16k_mono_range, sha256_hex, wav_available_ms, AiError, Result,
+    Transcriber, VoiceDetector, WavState, PIPELINE_REV,
 };
 
 /// Folder inside the meeting folder.
 pub const LIVE_DIR: &str = "live";
 /// Bumped when the files in `live/` change meaning.
-pub const LIVE_VERSION: u32 = 1;
+pub const LIVE_VERSION: u32 = 2;
+/// An `Open` step reads at most this much audio from the cursor (bounds RAM and the time
+/// the heavy lock is held when catching up).
+pub const MAX_WINDOW_MS: Millis = 600_000;
 
 /// Everything that changes what whisper writes for a chunk (`live/info.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveInfo {
     pub version: u32,
+    /// [`PIPELINE_REV`]: whisper post-processing, hallucination filtering and VAD.
+    pub pipeline_rev: u32,
     pub whisper_model: String,
     pub beam_size: i32,
     pub language: Option<String>,
@@ -61,6 +70,7 @@ impl LiveInfo {
     ) -> Self {
         Self {
             version: LIVE_VERSION,
+            pipeline_rev: PIPELINE_REV,
             whisper_model: whisper_model.to_owned(),
             beam_size,
             language: language.map(str::to_owned),
@@ -79,15 +89,17 @@ pub struct LiveDir {
 
 impl LiveDir {
     /// Opens (creating it if needed) `live/` in `meeting_dir`. If it was written with another
-    /// fingerprint, or `info.json` is unreadable, its contents are wiped first.
+    /// fingerprint, `info.json` is unreadable or `live` is a symlink, it is wiped first (a
+    /// symlink itself is removed, never what it points to).
     pub fn open(meeting_dir: &Path, info: &LiveInfo) -> Result<Self> {
         let live = Self {
             meeting: meeting_dir.to_owned(),
             root: meeting_dir.join(LIVE_DIR),
         };
         let info_path = live.root.join("info.json");
-        let current = fs::read_to_string(&info_path)
-            .ok()
+        let current = (!live.root_is_symlink())
+            .then(|| fs::read_to_string(&info_path).ok())
+            .flatten()
             .and_then(|s| serde_json::from_str::<LiveInfo>(&s).ok());
         if current.as_ref() != Some(info) {
             live.wipe()?;
@@ -116,6 +128,10 @@ impl LiveDir {
         self.root.join("map")
     }
 
+    fn root_is_symlink(&self) -> bool {
+        fs::symlink_metadata(&self.root).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
     /// Deletes `live/` (e.g. once the meeting is fully processed).
     pub fn wipe(&self) -> Result<()> {
         match fs::remove_dir_all(&self.root) {
@@ -134,12 +150,12 @@ impl LiveDir {
     }
 
     /// Appends one line. A line torn by a crash is closed first so this one stays readable.
+    /// Symlinks (`live` itself or the file) are refused.
     pub fn append(&self, speaker: Speaker, line: &CommittedChunk) -> Result<()> {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(self.jsonl(speaker))?;
+        if self.root_is_symlink() {
+            return Err(std::io::Error::other("live/ is a symlink").into());
+        }
+        let mut f = open_append_nofollow(&self.jsonl(speaker))?;
         let mut text = serde_json::to_string(line).map_err(std::io::Error::other)?;
         text.push('\n');
         if f.metadata()?.len() > 0 {
@@ -169,6 +185,18 @@ impl LiveDir {
     }
 }
 
+/// Opens `path` for reading and appending, creating it; fails on a symlink (Unix).
+fn open_append_nofollow(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
 /// Result of [`step_track`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReport {
@@ -184,8 +212,13 @@ pub struct StepReport {
 struct Planned {
     speaker: Speaker,
     window_start: Millis,
+    /// End of the audio read for this step (≤ what is on disk).
+    window_end: Millis,
+    /// Audio on disk.
     available: Millis,
     context: String,
+    /// Lower cut for the window's first chunk, left by the previous window.
+    cut: Option<Millis>,
     plan: ClosedPlan,
 }
 
@@ -204,7 +237,7 @@ pub fn step_track(
 ) -> Result<StepReport> {
     let Some((planned, pcm)) = plan_track(live, speaker, mode, vad)? else {
         let cursor_ms = TrackProgress::from_lines(&live.lines(speaker)?).cursor_ms;
-        let available_ms = available(live, speaker)?.unwrap_or(0);
+        let available_ms = available(live, speaker, wav_state(mode))?.unwrap_or(0);
         return Ok(StepReport {
             committed: 0,
             cursor_ms,
@@ -225,12 +258,19 @@ pub fn step_track(
     })
 }
 
-fn available(live: &LiveDir, speaker: Speaker) -> Result<Option<Millis>> {
+fn wav_state(mode: CloseMode) -> WavState {
+    match mode {
+        CloseMode::Open { .. } => WavState::Growing,
+        CloseMode::Final => WavState::Finished,
+    }
+}
+
+fn available(live: &LiveDir, speaker: Speaker, state: WavState) -> Result<Option<Millis>> {
     let wav = live.wav(speaker);
     if !wav.exists() {
         return Ok(None);
     }
-    wav_available_ms(&wav).map(Some)
+    wav_available_ms(&wav, state).map(Some)
 }
 
 /// Reads the new audio of a track, runs VAD and plans it. `None` if there is nothing new.
@@ -240,7 +280,7 @@ fn plan_track(
     mode: CloseMode,
     vad: &mut dyn VoiceDetector,
 ) -> Result<Option<(Planned, Vec<f32>)>> {
-    let Some(available) = available(live, speaker)? else {
+    let Some(available) = available(live, speaker, wav_state(mode))? else {
         return Ok(None);
     };
     let progress = TrackProgress::from_lines(&live.lines(speaker)?);
@@ -248,7 +288,13 @@ fn plan_track(
     if available <= window_start {
         return Ok(None);
     }
-    let pcm = read_wav_16k_mono_range(&live.wav(speaker), window_start, available)?;
+    // a capped window ends like a growing track: nothing is cut at its end
+    let window_end = match mode {
+        CloseMode::Open { .. } => available.min(window_start.saturating_add(MAX_WINDOW_MS)),
+        CloseMode::Final => available,
+    };
+    let wav = live.wav(speaker);
+    let pcm = read_wav_16k_mono_range(&wav, window_start, window_end, wav_state(mode))?;
     let voiced: Vec<(Millis, Millis)> = vad
         .voiced_regions(&pcm)?
         .into_iter()
@@ -257,15 +303,17 @@ fn plan_track(
     let plan = plan_closed_chunks(
         &voiced,
         window_start,
-        available,
+        window_end,
         mode,
         &ChunkConfig::default(),
     )?;
     let planned = Planned {
         speaker,
         window_start,
+        window_end,
         available,
         context: progress.context,
+        cut: progress.cut_ms,
         plan,
     };
     Ok(Some((planned, pcm)))
@@ -288,23 +336,30 @@ fn run_planned(
         if should_stop() {
             return Err(AiError::Cancelled);
         }
-        let raw = transcribe_chunk(transcriber, pcm, planned.window_start, &neighbours, i, &ctx)?;
+        let mut raw =
+            transcribe_chunk(transcriber, pcm, planned.window_start, &neighbours, i, &ctx)?;
+        if let Some(cut) = planned.cut.filter(|_| i == 0) {
+            raw = trim_before(raw, chunk.start_ms, cut);
+        }
         ctx = chunk_context(&raw);
-        let end_ms = plan
-            .chunks
-            .get(i + 1)
-            .map_or(plan.next_cursor, |n| resume_point(chunk, n));
+        // the next window starts where the next chunk does (overlap included)
+        let (end_ms, next_cut_ms) = match plan.chunks.get(i + 1) {
+            Some(n) => (n.start_ms, overlap_cut(chunk, n)),
+            None => (plan.next_cursor, plan.next_cut),
+        };
         let line = CommittedChunk {
             start_ms: chunk.start_ms,
             end_ms,
             raw,
             ctx: ctx.clone(),
+            next_cut_ms,
         };
         live.append(planned.speaker, &line)?;
         on_chunk();
     }
     if plan.chunks.is_empty() && plan.next_cursor > planned.window_start {
-        let line = CommittedChunk::cursor_only(planned.window_start, plan.next_cursor, &ctx);
+        let mut line = CommittedChunk::cursor_only(planned.window_start, plan.next_cursor, &ctx);
+        line.next_cut_ms = planned.cut.filter(|&c| c > plan.next_cursor);
         live.append(planned.speaker, &line)?;
     }
     Ok(plan.chunks.len())
@@ -354,6 +409,43 @@ pub fn transcribe_meeting_incremental(
     vad: &mut dyn VoiceDetector,
     progress: Progress<'_>,
 ) -> Result<TranscriptOutput> {
+    let speakers = present_tracks(live)?;
+    // the live reader handles only what the recorder writes (PCM16 16 kHz mono)
+    if !speakers
+        .iter()
+        .all(|&s| is_16k_mono_pcm16_wav(&live.wav(s)))
+    {
+        let dir = live.meeting_dir();
+        return transcribe_meeting(dir, sync_offset_ms, transcriber, vad, progress);
+    }
+    let (plans, duration_ms) = plan_tails(live, &speakers, vad)?;
+    let chunks_total: u32 = plans.iter().map(|p| p.plan.chunks.len() as u32).sum();
+    progress(0, chunks_total);
+
+    // Pass 2: whisper on the tails, one track in memory at a time.
+    let mut done = 0;
+    for planned in plans.iter().filter(|p| !p.plan.chunks.is_empty()) {
+        let wav = live.wav(planned.speaker);
+        let (from, to) = (planned.window_start, planned.window_end);
+        let pcm = read_wav_16k_mono_range(&wav, from, to, WavState::Finished)?;
+        run_planned(live, planned, &pcm, transcriber, &|| false, &mut || {
+            done += 1;
+            progress(done, chunks_total);
+        })?;
+    }
+
+    let segments = transcript_from_lines(live, sync_offset_ms)?;
+    replace_transcript(live.meeting_dir(), &segments)?;
+    Ok(TranscriptOutput {
+        segments,
+        chunks_total,
+        duration_ms,
+    })
+}
+
+/// Tracks of the meeting with a WAV; an error if there is none (an existing transcript is
+/// never replaced by an empty one).
+fn present_tracks(live: &LiveDir) -> Result<Vec<Speaker>> {
     let speakers: Vec<Speaker> = [Speaker::Me, Speaker::Others]
         .into_iter()
         .filter(|&s| live.wav(s).exists())
@@ -364,42 +456,37 @@ pub fn transcribe_meeting_incremental(
             reason: "no audio track found".into(),
         });
     }
-    // Pass 1: plan every tail (so total progress is known); keep no audio in memory.
-    let mut duration_ms = 0;
-    let mut plans = Vec::new();
-    for &speaker in &speakers {
-        duration_ms = duration_ms.max(available(live, speaker)?.unwrap_or(0));
-        if let Some((planned, _)) = plan_track(live, speaker, CloseMode::Final, vad)? {
-            plans.push(planned);
-        }
-    }
-    let chunks_total: u32 = plans.iter().map(|p| p.plan.chunks.len() as u32).sum();
-    progress(0, chunks_total);
+    Ok(speakers)
+}
 
-    // Pass 2: whisper on the tails, one track in memory at a time.
-    let mut done = 0;
-    for planned in plans.iter().filter(|p| !p.plan.chunks.is_empty()) {
-        let wav = live.wav(planned.speaker);
-        let pcm = read_wav_16k_mono_range(&wav, planned.window_start, planned.available)?;
-        run_planned(live, planned, &pcm, transcriber, &|| false, &mut || {
-            done += 1;
-            progress(done, chunks_total);
-        })?;
-    }
-
+/// Both tracks' committed lines placed and finished like the batch pass.
+fn transcript_from_lines(live: &LiveDir, sync_offset_ms: i64) -> Result<Vec<Segment>> {
     let mic = segments_from_lines(&live.lines(Speaker::Me)?, Speaker::Me, 0);
     let others = segments_from_lines(
         &live.lines(Speaker::Others)?,
         Speaker::Others,
         sync_offset_ms,
     );
-    let segments = finish_segments(mic, others);
-    replace_transcript(live.meeting_dir(), &segments)?;
-    Ok(TranscriptOutput {
-        segments,
-        chunks_total,
-        duration_ms,
-    })
+    Ok(finish_segments(mic, others))
+}
+
+/// Pass 1 of the final pass: plans every tail (so total progress is known) without keeping
+/// audio in memory. Also returns the longer track's duration.
+fn plan_tails(
+    live: &LiveDir,
+    speakers: &[Speaker],
+    vad: &mut dyn VoiceDetector,
+) -> Result<(Vec<Planned>, Millis)> {
+    let mut duration_ms = 0;
+    let mut plans = Vec::new();
+    for &speaker in speakers {
+        let on_disk = available(live, speaker, WavState::Finished)?.unwrap_or(0);
+        duration_ms = duration_ms.max(on_disk);
+        if let Some((planned, _)) = plan_track(live, speaker, CloseMode::Final, vad)? {
+            plans.push(planned);
+        }
+    }
+    Ok((plans, duration_ms))
 }
 
 #[cfg(test)]

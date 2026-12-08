@@ -1,14 +1,16 @@
 //! transcript.txt → structured summary (LLM, map-reduce for long meetings) → note.md.
 //!
 //! Map results can be cached ([`MapCache`]): parts closed while recording are summarised
-//! early by [`premap_closed_parts`] and only the rest plus the reduce run at the end.
+//! early by [`premap_closed_parts`] and only the rest plus the reduce run at the end. The map
+//! prompt does not name the part total (so it stays stable), which makes notes differ
+//! slightly from those of earlier builds.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use mr_core::mapreduce::{
     estimate_tokens, parse_map_result, plan_summary, reduce, split_into_parts, MapResult,
-    SummaryPlan, DEFAULT_PART_BUDGET_TOKENS,
+    SummaryPlan, DEFAULT_PART_BUDGET_TOKENS, MAX_LLM_OUTPUT_BYTES,
 };
 use mr_core::note::{render_note, MeetingNote};
 use mr_core::prompt::{
@@ -126,12 +128,22 @@ impl DirMapCache {
 }
 
 impl MapCache for DirMapCache {
+    /// Files larger than any model output are ignored; the rest is parsed (and cleaned) like
+    /// model output.
     fn get(&self, key: &str) -> Option<MapResult> {
-        let json = fs::read_to_string(self.file(key)).ok()?;
-        serde_json::from_str(&json).ok()
+        let path = self.file(key);
+        let len = fs::metadata(&path).ok()?.len();
+        if len > MAX_LLM_OUTPUT_BYTES as u64 {
+            return None;
+        }
+        parse_map_result(&fs::read_to_string(path).ok()?).ok()
     }
 
+    /// Never writes through a symlinked folder.
     fn put(&mut self, key: &str, result: &MapResult) -> Result<()> {
+        if fs::symlink_metadata(&self.dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(std::io::Error::other("map cache folder is a symlink").into());
+        }
         fs::create_dir_all(&self.dir)?;
         let json = serde_json::to_string(result).map_err(std::io::Error::other)?;
         write_atomic(&self.file(key), &json)
@@ -168,13 +180,16 @@ fn map_call(
 /// While recording: summarises the parts of `prefix_text` that later lines cannot change (all
 /// but the last, see `split_into_parts`) into `cache`, so the final summary only maps the
 /// rest. `prefix_text` must be the stable transcript prefix as the final summary will see
-/// it (proofread, relabelled with `opts.speakers`). Returns the number of LLM calls; the
-/// last one unloads the model.
+/// it (proofread, relabelled with `opts.speakers`). At most `max_calls` parts are mapped
+/// per run and the last call unloads the model. `should_stop` is checked before each call
+/// ([`AiError::Cancelled`]; parts done so far stay cached). Returns the number of calls.
 pub fn premap_closed_parts(
     prefix_text: &str,
     opts: &SummaryOptions,
     model: &mut dyn ChatModel,
     cache: &mut dyn MapCache,
+    should_stop: &dyn Fn() -> bool,
+    max_calls: usize,
 ) -> Result<usize> {
     let schema = map_result_schema_with(opts);
     let parts = split_into_parts(prefix_text, DEFAULT_PART_BUDGET_TOKENS);
@@ -189,8 +204,12 @@ pub fn premap_closed_parts(
                 .get(&map_cache_key(&model_name, msgs, &schema))
                 .is_none()
         })
+        .take(max_calls)
         .collect();
     for (n, msgs) in todo.iter().enumerate() {
+        if should_stop() {
+            return Err(AiError::Cancelled);
+        }
         map_call(model, msgs, &schema, n + 1 == todo.len(), Some(&mut *cache))?;
     }
     Ok(todo.len())
@@ -488,7 +507,7 @@ mod tests {
         let opts = SummaryOptions::default();
         let mut m = Scripted::new(&vec![OK; closed]);
         assert_eq!(
-            premap_closed_parts(&prefix, &opts, &mut m, &mut cache).unwrap(),
+            premap_closed_parts(&prefix, &opts, &mut m, &mut cache, &|| false, usize::MAX).unwrap(),
             closed
         );
         assert_eq!(m.calls.len(), closed);
@@ -499,7 +518,7 @@ mod tests {
         );
         // nothing new: no call
         assert_eq!(
-            premap_closed_parts(&prefix, &opts, &mut m, &mut cache).unwrap(),
+            premap_closed_parts(&prefix, &opts, &mut m, &mut cache, &|| false, usize::MAX).unwrap(),
             0
         );
 
@@ -518,7 +537,7 @@ mod tests {
         let t = long_transcript();
         let opts = SummaryOptions::default();
         let mut m = Scripted::new(&vec![OK; 20]);
-        premap_closed_parts(&t, &opts, &mut m, &mut cache).unwrap();
+        premap_closed_parts(&t, &opts, &mut m, &mut cache, &|| false, usize::MAX).unwrap();
 
         let named = SummaryOptions {
             speakers: SpeakerNames {
@@ -558,5 +577,73 @@ mod tests {
         assert_eq!(cache.get(&k), Some(r));
         fs::write(dir.path().join("map").join(format!("{k}.json")), "{ torn").unwrap();
         assert!(cache.get(&k).is_none());
+    }
+
+    #[test]
+    fn premap_is_capped_per_run_and_unloads_after_its_last_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = DirMapCache::new(dir.path().join("map"));
+        let t = long_transcript();
+        let closed = parts_of(&t).len() - 1;
+        assert!(closed >= 3, "{closed}");
+        let opts = SummaryOptions::default();
+        let mut m = Scripted::new(&vec![OK; closed]);
+        let n = premap_closed_parts(&t, &opts, &mut m, &mut cache, &|| false, 2).unwrap();
+        assert_eq!(n, 2);
+        let lasts: Vec<bool> = m.calls.iter().map(|c| c.1).collect();
+        assert_eq!(lasts, [false, true]);
+        // the next run goes on with the parts left
+        let n = premap_closed_parts(&t, &opts, &mut m, &mut cache, &|| false, 2).unwrap();
+        assert_eq!(n, 2.min(closed - 2));
+    }
+
+    #[test]
+    fn premap_stops_between_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = DirMapCache::new(dir.path().join("map"));
+        let t = long_transcript();
+        let opts = SummaryOptions::default();
+        let mut m = Scripted::new(&vec![OK; 20]);
+        let r = premap_closed_parts(&t, &opts, &mut m, &mut cache, &|| true, usize::MAX);
+        assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
+        assert!(m.calls.is_empty());
+        let checks = std::cell::Cell::new(0);
+        let second = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 1
+        };
+        let r = premap_closed_parts(&t, &opts, &mut m, &mut cache, &second, usize::MAX);
+        assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
+        assert_eq!(m.calls.len(), 1, "one part done and cached");
+        assert_eq!(fs::read_dir(dir.path().join("map")).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn map_cache_never_writes_through_a_symlinked_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("map")).unwrap();
+        let mut cache = DirMapCache::new(dir.path().join("map"));
+        assert!(cache.put("k", &parse_map_result(OK).unwrap()).is_err());
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn map_cache_files_are_size_capped_and_cleaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = DirMapCache::new(dir.path().to_owned());
+        fs::write(
+            dir.path().join("a.json"),
+            r#"{"tom_tat":"  Chốt lịch.  ","quyet_dinh":["", " Release "]}"#,
+        )
+        .unwrap();
+        let r = cache.get("a").unwrap();
+        assert_eq!(r.tom_tat, "Chốt lịch.");
+        assert_eq!(r.quyet_dinh, ["Release"]);
+        let big = fs::File::create(dir.path().join("b.json")).unwrap();
+        big.set_len(mr_core::mapreduce::MAX_LLM_OUTPUT_BYTES as u64 + 1)
+            .unwrap();
+        assert!(cache.get("b").is_none());
     }
 }

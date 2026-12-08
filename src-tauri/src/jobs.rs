@@ -59,7 +59,13 @@ impl JobQueue {
                         }
                         set_busy(&worker_busy, None);
                     }
-                    process(&app, &meetings_root, &models_dir, &id);
+                    // a panic must fail this meeting, not end the queue
+                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        process(&app, &meetings_root, &models_dir, &id)
+                    }));
+                    if run.is_err() {
+                        fail_after_panic(&meetings_root, &id);
+                    }
                     set_busy(&worker_busy, None);
                 }
             })
@@ -85,6 +91,30 @@ impl JobQueue {
 fn set_busy(busy: &Mutex<Option<String>>, value: Option<String>) {
     if let Ok(mut b) = busy.lock() {
         *b = value;
+    }
+}
+
+/// Marks the meeting failed (retryable) at the stage a panic interrupted.
+fn fail_after_panic(root: &Path, id: &MeetingId) {
+    eprintln!("processing {} panicked", id.as_str());
+    if let Ok(mut meta) = read_meta(root, id) {
+        meta.status = panic_failure(&meta.status);
+        let _ = write_meta(root, id, &meta);
+    }
+}
+
+/// Status after a panic while the meeting was at `status`.
+fn panic_failure(status: &JobStatus) -> JobStatus {
+    let stage = match status {
+        JobStatus::Recording => Stage::FinalizeRecording,
+        JobStatus::Recorded | JobStatus::Transcribing { .. } => Stage::Transcribing,
+        JobStatus::Transcribed | JobStatus::Summarizing => Stage::Summarizing,
+        JobStatus::Done | JobStatus::Failed { .. } => return status.clone(),
+    };
+    JobStatus::Failed {
+        stage,
+        message: "lỗi không mong muốn khi xử lý".into(),
+        retryable: true,
     }
 }
 
@@ -192,6 +222,7 @@ fn transcribe(
 ) -> bool {
     // waits for the live worker to let go of whisper and live/
     let _heavy = crate::heavy::lock();
+    take_fresh_transcript(&root.join(id.as_str()), &mut meta.fresh_transcript);
     meta.attempts += 1;
     meta.status = JobStatus::Transcribing {
         done_chunks: 0,
@@ -259,6 +290,15 @@ fn transcribe(
     }
 }
 
+/// A re-run must not reuse `live/`: deletes it (the caller holds the heavy lock) and clears
+/// `fresh` once it is gone.
+fn take_fresh_transcript(dir: &Path, fresh: &mut bool) {
+    if *fresh {
+        discard_live(dir);
+        *fresh = dir.join(LIVE_DIR).exists();
+    }
+}
+
 /// whisper on the whole meeting: resumes what was transcribed while recording when live
 /// processing is on, else the batch pass. whisper and VAD are dropped on return.
 fn run_whisper(
@@ -268,8 +308,8 @@ fn run_whisper(
     sync_offset_ms: i64,
     progress: Progress<'_>,
 ) -> mr_ai::Result<()> {
-    let mut vad = SileroVad::load(&locate(models, &SILERO_VAD)?)?;
     let options = whisper_options(&settings.glossary, false);
+    let mut vad = SileroVad::load(&locate(models, &SILERO_VAD)?, options.threads)?;
     let info = live_info(&options);
     let mut whisper = WhisperTranscriber::load(&locate(models, &WHISPER_TURBO_Q5)?, options)?;
     if settings.live_processing {
@@ -610,6 +650,7 @@ mod tests {
                 others: "Khách".into(),
             },
             source_app: None,
+            fresh_transcript: false,
         };
         let opts = summary_options(&meta);
         assert_eq!(opts.speakers, meta.speaker_names);
@@ -626,5 +667,44 @@ mod tests {
         assert!(!d.path().join("live").exists());
         assert!(d.path().join("mic.wav").exists());
         wipe_live(d.path()); // nothing to do
+    }
+
+    #[test]
+    fn a_rerun_wipes_live_before_transcribing_and_clears_the_mark() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("live")).unwrap();
+        std::fs::write(d.path().join("live/mic.jsonl"), "{}").unwrap();
+        let mut fresh = false;
+        take_fresh_transcript(d.path(), &mut fresh);
+        assert!(
+            d.path().join("live/mic.jsonl").exists(),
+            "normal stop keeps live/"
+        );
+        fresh = true;
+        take_fresh_transcript(d.path(), &mut fresh);
+        assert!(!d.path().join("live").exists());
+        assert!(!fresh);
+    }
+
+    #[test]
+    fn a_panic_fails_the_stage_it_happened_in() {
+        let failed = |st: JobStatus| match panic_failure(&st) {
+            JobStatus::Failed {
+                stage, retryable, ..
+            } => (stage, retryable),
+            other => panic!("{other:?}"),
+        };
+        let transcribing = JobStatus::Transcribing {
+            done_chunks: 1,
+            total_chunks: 4,
+        };
+        assert_eq!(failed(transcribing), (Stage::Transcribing, true));
+        assert_eq!(failed(JobStatus::Recorded), (Stage::Transcribing, true));
+        assert_eq!(failed(JobStatus::Summarizing), (Stage::Summarizing, true));
+        assert_eq!(failed(JobStatus::Transcribed), (Stage::Summarizing, true));
+        assert_eq!(
+            failed(JobStatus::Recording),
+            (Stage::FinalizeRecording, true)
+        );
     }
 }

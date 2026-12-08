@@ -179,7 +179,8 @@ function AccuracySettings({ onError }: { onError: (e: string) => void }) {
         Xử lý trong lúc ghi âm
       </label>
       <p className="muted">
-        Chép lời và tóm tắt dần khi đang họp, dừng ghi là có ghi chú sau 1–3 phút. Tắt nếu máy yếu hoặc ghi âm bị giật.
+        Chép lời và tóm tắt dần khi đang họp, dừng ghi là có ghi chú sau 1–3 phút (khuyên dùng trên Mac). Tắt nếu máy
+        yếu hoặc ghi âm bị giật.
       </p>
       <p className="muted">
         Nhận dạng giọng nói dùng beam search và ngữ cảnh câu trước để chính xác hơn (chậm hơn khoảng 1,5–2 lần so với

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use mr_core::clock::Millis;
+use mr_core::text::without_control_chars;
 use mr_core::transcript::RawSegment;
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
@@ -174,12 +175,14 @@ pub struct SileroVad {
 }
 
 impl SileroVad {
-    pub fn load(model: &Path) -> Result<Self> {
+    /// `threads` as for whisper ([`WhisperOptions::threads`]); more than 4 does not help the
+    /// small VAD model.
+    pub fn load(model: &Path, threads: i32) -> Result<Self> {
         let path = model
             .to_str()
             .ok_or_else(|| AiError::Vad("model path is not UTF-8".into()))?;
         let mut params = WhisperVadContextParams::new();
-        params.set_n_threads(4);
+        params.set_n_threads(vad_threads(threads));
         let ctx = WhisperVadContext::new(path, params).map_err(|e| AiError::Vad(e.to_string()))?;
         Ok(Self { ctx })
     }
@@ -218,12 +221,18 @@ impl VoiceDetector for SileroVad {
     }
 }
 
+fn vad_threads(threads: i32) -> i32 {
+    threads.clamp(1, 4)
+}
+
 /// Glossary first (capped), then the preceding speech. whisper reads the prompt as text
-/// that came before the audio, so it continues in the same spelling and style.
+/// that came before the audio, so it continues in the same spelling and style. Control
+/// characters (NUL included) are dropped: the prompt goes to C as a string.
 pub fn build_prompt(glossary: &str, context: &str) -> String {
-    let glossary = glossary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let glossary = without_control_chars(glossary);
     let glossary: String = glossary.chars().take(MAX_GLOSSARY_CHARS).collect();
-    let context = crate::tail_words(context, crate::CONTEXT_CHARS);
+    let context = without_control_chars(context);
+    let context = crate::tail_words(&context, crate::CONTEXT_CHARS);
     match (glossary.is_empty(), context.is_empty()) {
         (true, _) => context.to_owned(),
         (false, true) => glossary,
@@ -265,5 +274,22 @@ mod tests {
         );
         let long = "từ ".repeat(500);
         assert!(build_prompt(&long, "").chars().count() <= MAX_GLOSSARY_CHARS);
+    }
+
+    #[test]
+    fn prompt_has_no_control_chars() {
+        let p = build_prompt("Kube\0rnetes\x1b", "nói\0 xong\r\n");
+        assert_eq!(p, "Kube rnetes. nói xong");
+        assert!(std::ffi::CString::new(build_prompt("\0", "\0a")).is_ok());
+    }
+
+    #[test]
+    fn vad_threads_follow_whisper_but_stay_small() {
+        assert_eq!(
+            vad_threads(WhisperOptions::live().threads),
+            WhisperOptions::live().threads
+        );
+        assert_eq!(vad_threads(8), 4);
+        assert_eq!(vad_threads(0), 1);
     }
 }

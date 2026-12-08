@@ -166,6 +166,7 @@ pub fn start(
             others: String::new(),
         },
         source_app: (mode != TapMode::SystemExceptSelf).then(|| mode.label().to_owned()),
+        fresh_transcript: false,
     };
     write_meta(root, &id, &meta)?;
 

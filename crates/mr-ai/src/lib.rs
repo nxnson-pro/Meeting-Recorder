@@ -20,10 +20,17 @@ mod wav;
 pub mod whisper;
 
 pub use error::{AiError, Result};
-pub use wav::{read_wav_16k_mono, read_wav_16k_mono_range, wav_available_ms};
+pub use wav::{
+    is_16k_mono_pcm16_wav, read_wav_16k_mono, read_wav_16k_mono_range, wav_available_ms, WavState,
+};
 
 use mr_core::clock::Millis;
 use mr_core::transcript::RawSegment;
+
+/// Revision of what turns whisper output into committed live segments. Bump it whenever
+/// whisper post-processing, hallucination filtering or VAD changes: it is part of
+/// `live/info.json`, so chunks transcribed by an older build are redone.
+pub const PIPELINE_REV: u32 = 2;
 
 /// Samples per millisecond at 16 kHz.
 pub const SAMPLES_PER_MS: usize = 16;

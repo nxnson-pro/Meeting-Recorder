@@ -18,6 +18,9 @@ hound = { workspace = true }
 sha2 = "0.10"
 strsim.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"], optional = true }
 
