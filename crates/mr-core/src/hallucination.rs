@@ -49,7 +49,20 @@ pub const OUTRO_PHRASES: &[&str] = &[
     "nhấn chuông thông báo",
     "ghiền mì gõ",
     "không bỏ lỡ những video",
+    "hãy đăng ký kênh",
+    "đăng ký kênh để ủng hộ",
+    "ủng hộ kênh của mình",
+    "đăng ký cho kênh",
+    "cảm ơn các bạn đã theo dõi",
+    "đã theo dõi và hẹn gặp lại",
+    "trong những video tiếp theo",
+    "những video mới nhất",
+    "nhận thêm những video",
+    "video hấp dẫn",
 ];
+
+/// A word repeated more often than this in a row ("môr, môr, môr, …") is a loop.
+pub const MAX_WORD_REPEATS: usize = 3;
 
 /// A sentence with an [`OUTRO_PHRASES`] phrase is dropped when it has at most this many
 /// words (or repeats the phrase).
@@ -123,7 +136,52 @@ pub fn filter_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
         .zip(keep)
         .filter_map(|(s, k)| (k && !is_blacklisted(&s)).then_some(s))
         .filter_map(strip_outro_sentences)
+        .filter_map(collapse_loops)
         .collect()
+}
+
+/// Whisper loops inside one segment too: the same word ("cái... cái... cái...") or the
+/// same sentence back to back. Keeps one copy; drops the segment if only a lone looped word
+/// (and at most one other word) is left.
+pub fn collapse_loops(mut segment: Segment) -> Option<Segment> {
+    let words: Vec<&str> = segment.text.split_whitespace().collect();
+    let key = |w: &str| normalize_for_compare(w);
+    let mut kept: Vec<&str> = Vec::with_capacity(words.len());
+    let mut looped = false;
+    let mut i = 0;
+    while i < words.len() {
+        let k = key(words[i]);
+        let mut j = i + 1;
+        while j < words.len() && !k.is_empty() && key(words[j]) == k {
+            j += 1;
+        }
+        if j - i > MAX_WORD_REPEATS {
+            looped = true;
+            kept.push(words[i]);
+        } else {
+            kept.extend(&words[i..j]);
+        }
+        i = j;
+    }
+    let text = kept.join(" ");
+    // the same sentence twice or more in a row
+    let mut sentences_kept: Vec<&str> = Vec::new();
+    for sentence in sentences(&text) {
+        let same = sentences_kept
+            .last()
+            .is_some_and(|prev| normalize_for_compare(prev) == normalize_for_compare(sentence));
+        if same {
+            looped = true;
+        } else {
+            sentences_kept.push(sentence);
+        }
+    }
+    let text = sentences_kept.join(" ");
+    if looped && normalize_for_compare(&text).split(' ').count() <= 2 {
+        return None;
+    }
+    segment.text = text;
+    Some(segment)
 }
 
 /// Whisper also pads silence into long segments of YouTube outros ("Hãy subscribe cho
@@ -133,10 +191,7 @@ pub fn filter_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
 pub fn strip_outro_sentences(mut segment: Segment) -> Option<Segment> {
     let is_outro = |sentence: &str| {
         let norm = normalize_for_compare(sentence);
-        let hits: usize = STRONG_BLACKLIST
-            .iter()
-            .map(|p| norm.matches(p).count())
-            .sum();
+        let hits: usize = OUTRO_PHRASES.iter().map(|p| norm.matches(p).count()).sum();
         hits > 0 && (hits >= 2 || norm.split(' ').count() <= OUTRO_SENTENCE_MAX_WORDS)
     };
     let norm = normalize_for_compare(&segment.text);
@@ -218,6 +273,11 @@ mod tests {
                 .as_deref(),
             Some("Nhưng Tuấn đang test đúng không? Tài liệu em update rồi.")
         );
+        // seen on the Teams track: 16 s, longer than the duration-limited lists allow
+        assert_eq!(
+            strip_outro_sentences(long("Các bạn hãy đăng ký kênh để ủng hộ kênh của mình nhé")),
+            None
+        );
         let normal = "Mình sẽ đăng ký kênh thanh toán VNPAY cho khách hàng doanh nghiệp tuần này.";
         assert_eq!(
             strip_outro_sentences(long(normal))
@@ -225,6 +285,44 @@ mod tests {
                 .as_deref(),
             Some(normal)
         );
+    }
+
+    #[test]
+    fn loops_inside_a_segment_are_collapsed() {
+        let one = |t: &str| collapse_loops(me(0, t)).map(|s| s.text);
+        assert_eq!(one("Hệ môr, môr, môr, môr, môr, môr, môr."), None);
+        assert_eq!(
+            one("cái... cái... cái... cái... cái... Cái siêu-cell test cho phần này").as_deref(),
+            Some("cái... siêu-cell test cho phần này")
+        );
+        assert_eq!(
+            one("Chốt rồi nhé. Chốt rồi nhé. Còn phần discount thì sao?").as_deref(),
+            Some("Chốt rồi nhé. Còn phần discount thì sao?")
+        );
+        // ordinary repetition is speech
+        assert_eq!(
+            one("Vâng vâng vâng, đúng rồi.").as_deref(),
+            Some("Vâng vâng vâng, đúng rồi.")
+        );
+        assert_eq!(one("Ok.").as_deref(), Some("Ok."));
+    }
+
+    #[test]
+    fn thanks_for_watching_outros_are_dropped() {
+        for t in [
+            "Cảm ơn các bạn đã theo dõi và hẹn gặp lại các bạn trong những video tiếp theo.",
+            "Cảm ơn các bạn đã theo dõi và hẹn gặp lại. Cảm ơn các bạn đã theo dõi và hẹn gặp lại.",
+            "Cảm ơn các bạn đã theo dõi và hẹn gặp lạng. Cảm ơn các bạn đã theo dõi và hẹn gặp lạng.",
+            "Các bạn có thể nhận thêm những video mới nhất. Các bạn có thể nhận thêm những video mới nhất.",
+        ] {
+            let s = Segment {
+                speaker: Speaker::Others,
+                start_ms: 0,
+                end_ms: 30_000,
+                text: t.into(),
+            };
+            assert_eq!(filter_hallucinations(vec![s]), Vec::new(), "{t}");
+        }
     }
 
     #[test]
