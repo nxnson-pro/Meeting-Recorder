@@ -1,6 +1,6 @@
 //! Transcribe a recorded meeting folder with the real whisper + Silero VAD models.
 //!   cargo run --release -p mr-ai --example transcribe_dir -- <meeting_dir> [models_dir]
-//! Reads sync_offset_ms from meta.json if present. Prints timing and the transcript.
+//! Reads sync_offset_ms from meta.json if present, and the glossary from settings.json. Prints timing and the transcript.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -25,11 +25,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|m| m.sync_offset_ms)
         .unwrap_or(0);
 
+    // the app passes the user's glossary as whisper's prompt; without it the first chunks
+    // of a quiet call can turn into YouTube outros, so match the app
+    let glossary = models
+        .parent()
+        .and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("glossary")?.as_str().map(str::to_owned))
+        .unwrap_or_default();
+
     let t0 = Instant::now();
     let mut vad = SileroVad::load(&locate(&models, &SILERO_VAD)?)?;
     let mut whisper = WhisperTranscriber::load(
         &locate(&models, &WHISPER_TURBO_Q5)?,
-        WhisperOptions::default(),
+        WhisperOptions {
+            initial_prompt: glossary,
+            ..WhisperOptions::default()
+        },
     )?;
     eprintln!("models loaded in {:.1}s", t0.elapsed().as_secs_f32());
 

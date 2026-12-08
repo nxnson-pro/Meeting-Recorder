@@ -49,6 +49,7 @@ pub const OUTRO_PHRASES: &[&str] = &[
     "nhấn chuông thông báo",
     "ghiền mì gõ",
     "không bỏ lỡ những video",
+    "gõ để không bỏ lỡ",
     "hãy đăng ký kênh",
     "đăng ký kênh để ủng hộ",
     "ủng hộ kênh của mình",
@@ -67,6 +68,12 @@ pub const MAX_WORD_REPEATS: usize = 3;
 /// A sentence with an [`OUTRO_PHRASES`] phrase is dropped when it has at most this many
 /// words (or repeats the phrase).
 pub const OUTRO_SENTENCE_MAX_WORDS: usize = 25;
+/// Words an outro's clause may open with before its phrase ("Các bạn có thể nhận thêm").
+const OUTRO_CLAUSE_LEAD: usize = 6;
+/// Longest phrase [`collapse_block_loops`] looks for.
+const MAX_LOOP_BLOCK: usize = 12;
+/// Fewest words worth keeping in front of an outro glued to real speech.
+const MIN_SPEECH_WORDS: usize = 4;
 
 /// Upper bound for [`STRONG_BLACKLIST`] matches.
 pub const STRONG_BLACKLIST_MAX_DURATION_MS: Millis = 15_000;
@@ -135,8 +142,8 @@ pub fn filter_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
         .into_iter()
         .zip(keep)
         .filter_map(|(s, k)| (k && !is_blacklisted(&s)).then_some(s))
-        .filter_map(strip_outro_sentences)
         .filter_map(collapse_loops)
+        .filter_map(strip_outro_sentences)
         .collect()
 }
 
@@ -163,6 +170,8 @@ pub fn collapse_loops(mut segment: Segment) -> Option<Segment> {
         }
         i = j;
     }
+    let (kept, block_looped) = collapse_block_loops(&kept);
+    looped |= block_looped;
     let text = kept.join(" ");
     // the same sentence twice or more in a row
     let mut sentences_kept: Vec<&str> = Vec::new();
@@ -184,6 +193,41 @@ pub fn collapse_loops(mut segment: Segment) -> Option<Segment> {
     Some(segment)
 }
 
+/// A run of the same 2–[`MAX_LOOP_BLOCK`]-word phrase more than [`MAX_WORD_REPEATS`]
+/// times with no full stop ("Gõ Để không bỏ lỡ … Gõ Để không bỏ lỡ …") keeps one copy;
+/// a cut-off copy at the end of the run goes too.
+fn collapse_block_loops<'a>(words: &[&'a str]) -> (Vec<&'a str>, bool) {
+    let keys: Vec<String> = words.iter().map(|w| normalize_for_compare(w)).collect();
+    let mut out = Vec::with_capacity(words.len());
+    let mut looped = false;
+    let mut i = 0;
+    'outer: while i < words.len() {
+        for n in 2..=MAX_LOOP_BLOCK {
+            let mut reps = 1;
+            while i + (reps + 1) * n <= words.len()
+                && keys[i + reps * n..i + (reps + 1) * n] == keys[i..i + n]
+            {
+                reps += 1;
+            }
+            if reps > MAX_WORD_REPEATS {
+                looped = true;
+                out.extend(&words[i..i + n]);
+                let mut next = i + reps * n;
+                // a truncated last copy
+                let partial = (words.len() - next).min(n);
+                if partial > 0 && keys[next..next + partial] == keys[i..i + partial] {
+                    next += partial;
+                }
+                i = next;
+                continue 'outer;
+            }
+        }
+        out.push(words[i]);
+        i += 1;
+    }
+    (out, looped)
+}
+
 /// Whisper also pads silence into long segments of YouTube outros ("Hãy subscribe cho
 /// kênh … Hãy subscribe cho kênh …"), sometimes glued to real speech. Drops each sentence
 /// that has an [`OUTRO_PHRASES`] phrase and is short or repeats it; `None` if nothing is
@@ -198,9 +242,15 @@ pub fn strip_outro_sentences(mut segment: Segment) -> Option<Segment> {
     if !OUTRO_PHRASES.iter().any(|p| norm.contains(p)) {
         return Some(segment);
     }
-    let kept: Vec<&str> = sentences(&segment.text)
+    let kept: Vec<String> = sentences(&segment.text)
         .into_iter()
-        .filter(|s| !is_outro(s))
+        .filter_map(|s| {
+            if !is_outro(s) {
+                Some(s.to_owned())
+            } else {
+                speech_before_outro(s)
+            }
+        })
         .collect();
     let text = kept.join(" ").trim().to_owned();
     if normalize_for_compare(&text).is_empty() {
@@ -208,6 +258,43 @@ pub fn strip_outro_sentences(mut segment: Segment) -> Option<Segment> {
     }
     segment.text = text;
     Some(segment)
+}
+
+/// Real speech that runs into an outro with no full stop between them ("… xong nó add vô
+/// xong cái là Các bạn có thể nhận thêm những video mới nhất."): the words before the
+/// outro's clause, if there are at least [`MIN_SPEECH_WORDS`] of them.
+fn speech_before_outro(sentence: &str) -> Option<String> {
+    let words: Vec<&str> = sentence.split_whitespace().collect();
+    let has_phrase = |ws: &[&str]| {
+        let norm = normalize_for_compare(&ws.join(" "));
+        OUTRO_PHRASES.iter().any(|p| norm.contains(p))
+    };
+    let hit_end = (0..words.len()).find(|&i| has_phrase(&words[..=i]))?;
+    let hit_start = (0..=hit_end)
+        .rev()
+        .find(|&j| has_phrase(&words[j..=hit_end]))?;
+    // outros open their clause with a capital ("Các bạn …", "Hãy …"): cut there if close
+    let cut = (hit_start.saturating_sub(OUTRO_CLAUSE_LEAD)..=hit_start)
+        .rev()
+        .find(|&j| words[j].chars().next().is_some_and(char::is_uppercase))
+        .unwrap_or(hit_start);
+    let prefix = &words[..cut];
+    let prefix_text = prefix.join(" ");
+    let real_words = normalize_for_compare(&prefix_text)
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .count();
+    // a looped outro ("Kênh Gõ Để không bỏ lỡ nhé Hãy subscribe … Gõ Để không bỏ lỡ nhé")
+    // repeats its own lead-in later on: that is no speech
+    let tail = normalize_for_compare(&prefix[prefix.len().saturating_sub(3)..].join(" "));
+    let rest = normalize_for_compare(&words[cut..].join(" "));
+    if tail.is_empty() || rest.contains(&tail) {
+        return None;
+    }
+    (real_words >= MIN_SPEECH_WORDS).then(|| {
+        let trimmed = prefix_text.trim_end_matches([',', ' ']);
+        format!("{trimmed}.")
+    })
 }
 
 /// Sentences of `text`, each with its closing `.`, `!`, `?` or `…`.
@@ -455,5 +542,36 @@ mod tests {
     #[test]
     fn empty_input() {
         assert!(filter_hallucinations(vec![]).is_empty());
+    }
+    #[test]
+    fn real_speech_glued_to_an_outro_is_kept() {
+        let mut text = String::from(
+            "đúng rồi, cái khúc phức tạp đấy nó reside, nó detach, xong nó add vô xong cái là",
+        );
+        for _ in 0..40 {
+            text.push_str(" cái");
+        }
+        text.push_str(" Các bạn có thể nhận thêm những video mới nhất, nhưng mà không thể nhận thêm những video mới nhất.");
+        let out = filter_hallucinations(vec![Segment {
+            speaker: Speaker::Others,
+            start_ms: 0,
+            end_ms: 38_000,
+            text,
+        }]);
+        assert_eq!(
+            texts(&out),
+            ["đúng rồi, cái khúc phức tạp đấy nó reside, nó detach, xong nó add vô xong cái là cái."]
+        );
+    }
+    #[test]
+    fn a_looped_phrase_without_full_stops_is_collapsed() {
+        let mut looped = "Gõ Để không bỏ lỡ nhận hộ kênh ".repeat(9);
+        looped.push_str("Gõ Để không bỏ lỡ nh");
+        assert!(filter_hallucinations(vec![me(0, &looped)]).is_empty());
+        let kept = filter_hallucinations(vec![me(
+            0,
+            "Mình chốt lại nhé chốt lại nhé chốt lại nhé chốt lại nhé chốt lại nhé là thứ hai deploy",
+        )]);
+        assert_eq!(texts(&kept), ["Mình chốt lại nhé là thứ hai deploy"]);
     }
 }
