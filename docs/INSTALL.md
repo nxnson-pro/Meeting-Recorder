@@ -15,7 +15,7 @@ App ghi âm cuộc họp Microsoft Teams, Zoom, Google Meet và cuộc gọi Zal
 
 ## 2. Cài app
 
-1. Tải file `MeeRe_0.2.2_arm64.dmg` (mục **Releases** của repo, hoặc file được gửi cho bạn).
+1. Tải file `MeeRe_0.2.3_arm64.dmg` (mục **Releases** của repo, hoặc file được gửi cho bạn).
 2. Mở file `.dmg`, kéo **MeeRe** vào thư mục **Applications**.
 3. App chưa được Apple công chứng (notarize) nên macOS sẽ chặn lần mở đầu. Mở **Terminal** (Cmd + Space, gõ `Terminal`) và chạy:
 

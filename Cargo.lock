@@ -2399,7 +2399,7 @@ dependencies = [
 
 [[package]]
 name = "meeting-recorder"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "chrono",
  "docx-rs",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "mr-ai"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "chrono",
  "hound",
@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "mr-audio"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cpal",
  "hound",
@@ -2519,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "mr-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "chrono",
  "insta",
@@ -2533,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "mr-platform"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cpal",
  "libc",
@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "mr-rec"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "mr-audio",
  "mr-platform",
