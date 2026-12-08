@@ -347,11 +347,13 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
     if enabled {
-        launcher.enable()
+        launcher.enable().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        crate::relaunch::ensure_keep_alive(&app.package_info().name);
+        Ok(())
     } else {
-        launcher.disable()
+        launcher.disable().map_err(|e| e.to_string())
     }
-    .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]

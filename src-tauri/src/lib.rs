@@ -9,6 +9,8 @@ mod meeting_info;
 mod models;
 mod ollama_setup;
 mod recording;
+#[cfg(target_os = "macos")]
+mod relaunch;
 mod retention;
 mod settings;
 mod storage;
@@ -140,6 +142,9 @@ pub fn run() {
                 data.join("models"),
             ));
             tray::create(app.handle())?;
+            // older installs: the login item did not restart MeeRe after a crash
+            #[cfg(target_os = "macos")]
+            relaunch::ensure_keep_alive(&app.package_info().name);
             #[cfg(target_os = "macos")]
             ui::install_app_menu(app.handle())?;
             spawn_detector_loop(app.handle().clone());
