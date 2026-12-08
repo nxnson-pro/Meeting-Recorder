@@ -8,7 +8,7 @@ ghi âm → transcript (whisper.cpp) → ghi chú cuộc họp tiếng Việt (O
 ## Cách hoạt động
 1. Khi app họp được theo dõi (Teams, Zoom, trình duyệt cho Google Meet, Zalo — chọn trong *AI & cài đặt*) bắt đầu dùng micro, một hộp thoại nhỏ hỏi **Ghi âm?** (tự huỷ sau vài giây).
 2. Đồng ý → ghi 2 track: `mic.wav` (Tôi) và `system.wav` (chỉ âm thanh của app họp đó). Kết thúc cuộc gọi → tự dừng.
-   Có thể bắt đầu/dừng tay từ menu bar.
+   Có thể bắt đầu/dừng tay từ menu bar. Bản ghi bắt đầu tay cũng tự dừng nếu trong lúc ghi có cuộc gọi của một app được theo dõi và cuộc gọi đó kết thúc; không có cuộc gọi nào (họp trực tiếp) thì ghi đến khi bấm dừng.
 3. Sau khi dừng: tạo `transcript.txt/.srt/.json`, rồi `note.md` (tóm tắt, quyết định, việc cần làm, câu hỏi mở).
 4. Menu bar → **Lịch sử cuộc họp…** (hoặc mở lại app từ Finder) để xem, sửa, tìm kiếm, nghe lại từng câu, hỏi AI,
    đổi tên người nói / mẫu biên bản, xuất (Markdown, checklist, Obsidian, Word, PDF) và xem tổng hợp theo tuần.

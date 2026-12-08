@@ -20,6 +20,9 @@
 //!   own `at_ms`) is treated as a decline.
 //! * `RecordingFailed` ends the recording without prompting again for the
 //!   same meeting (no prompt/fail loop).
+//! * A manual recording ends on its own only once a call was seen during it and
+//!   that call then ended (grace, or the app quit). A manual recording with no
+//!   call in it (an in-person meeting) runs until the user stops it.
 
 use serde::{Deserialize, Serialize};
 
@@ -69,9 +72,10 @@ pub enum DetectionState {
         origin: RecordingOrigin,
         since: Millis,
     },
-    /// Auto recording; Teams released the mic at `since`. Recording started
+    /// Recording whose call released the mic at `since`. Recording started
     /// at `recording_since`.
     Ending {
+        origin: RecordingOrigin,
         since: Millis,
         recording_since: Millis,
     },
@@ -140,6 +144,8 @@ pub struct Detector {
     state: DetectionState,
     last: Option<SignalSnapshot>,
     next_prompt_id: u64,
+    /// A call was seen during the current manual recording.
+    manual_call_seen: bool,
 }
 
 impl Detector {
@@ -150,6 +156,7 @@ impl Detector {
             state: DetectionState::Idle,
             last: None,
             next_prompt_id: 1,
+            manual_call_seen: false,
         }
     }
 
@@ -224,8 +231,24 @@ impl Detector {
             }
             S::Recording {
                 origin: RecordingOrigin::Manual,
-                ..
-            } => Vec::new(),
+                since,
+            } => {
+                if in_call {
+                    self.manual_call_seen = true;
+                    Vec::new()
+                } else if !self.manual_call_seen {
+                    Vec::new()
+                } else if !snap.teams_running {
+                    self.stop_auto()
+                } else {
+                    self.state = S::Ending {
+                        origin: RecordingOrigin::Manual,
+                        since: now,
+                        recording_since: since,
+                    };
+                    Vec::new()
+                }
+            }
             S::Recording {
                 origin: RecordingOrigin::Auto,
                 since,
@@ -234,6 +257,7 @@ impl Detector {
                     self.stop_auto()
                 } else if !in_call {
                     self.state = S::Ending {
+                        origin: RecordingOrigin::Auto,
                         since: now,
                         recording_since: since,
                     };
@@ -243,6 +267,7 @@ impl Detector {
                 }
             }
             S::Ending {
+                origin,
                 since,
                 recording_since,
             } => {
@@ -250,7 +275,7 @@ impl Detector {
                     self.stop_auto()
                 } else if in_call {
                     self.state = S::Recording {
-                        origin: RecordingOrigin::Auto,
+                        origin,
                         since: recording_since,
                     };
                     Vec::new()
@@ -334,6 +359,7 @@ impl Detector {
             DetectionState::Prompting { .. } => vec![Action::DismissPrompt, start],
             _ => vec![start],
         };
+        self.manual_call_seen = false;
         self.state = DetectionState::Recording {
             origin,
             since: at_ms,

@@ -251,6 +251,7 @@ fn auto_recording_enters_ending_then_resumes_within_grace() {
     assert_eq!(
         d.state(),
         DetectionState::Ending {
+            origin: RecordingOrigin::Auto,
             since: 10_000,
             recording_since: 6_000
         }
@@ -288,8 +289,8 @@ fn teams_exit_while_ending_stops_immediately() {
     assert_eq!(d.handle(gone(11_000)), vec![StopRecording, NotifyEnded]);
 }
 
-#[test]
-fn manual_recording_is_never_stopped_by_signals() {
+/// Drives a detector into a Manual recording started at t=0, no call around.
+fn recording_manual() -> Detector {
     let mut d = det();
     d.handle(gone(0));
     assert_eq!(
@@ -298,7 +299,13 @@ fn manual_recording_is_never_stopped_by_signals() {
             origin: RecordingOrigin::Manual
         }]
     );
-    for ev in [on(1_000), quiet(2_000), gone(3_000), gone(1_000_000)] {
+    d
+}
+
+#[test]
+fn manual_recording_without_a_call_is_never_stopped_by_signals() {
+    let mut d = recording_manual();
+    for ev in [quiet(2_000), gone(3_000), quiet(100_000), gone(1_000_000)] {
         assert!(d.handle(ev).is_empty());
     }
     assert_eq!(
@@ -313,6 +320,58 @@ fn manual_recording_is_never_stopped_by_signals() {
         vec![StopRecording]
     );
     assert_eq!(d.state(), DetectionState::Idle);
+}
+
+#[test]
+fn manual_recording_stops_after_its_call_ends() {
+    let mut d = recording_manual();
+    assert!(d.handle(on(1_000)).is_empty());
+    assert!(d.handle(quiet(2_000)).is_empty());
+    assert_eq!(
+        d.state(),
+        DetectionState::Ending {
+            origin: RecordingOrigin::Manual,
+            since: 2_000,
+            recording_since: 0
+        }
+    );
+    assert!(d.handle(quiet(31_999)).is_empty());
+    assert_eq!(d.handle(quiet(32_000)), vec![StopRecording, NotifyEnded]);
+    assert_eq!(d.state(), DetectionState::Idle);
+}
+
+#[test]
+fn manual_recording_resumes_as_manual_when_the_call_comes_back() {
+    let mut d = recording_manual();
+    d.handle(on(1_000));
+    d.handle(quiet(2_000));
+    assert!(d.handle(on(10_000)).is_empty());
+    assert_eq!(
+        d.state(),
+        DetectionState::Recording {
+            origin: RecordingOrigin::Manual,
+            since: 0
+        }
+    );
+}
+
+#[test]
+fn manual_recording_stops_when_the_call_app_quits() {
+    let mut d = recording_manual();
+    d.handle(on(1_000));
+    assert_eq!(d.handle(gone(2_000)), vec![StopRecording, NotifyEnded]);
+}
+
+#[test]
+fn a_call_seen_in_an_earlier_manual_recording_does_not_carry_over() {
+    let mut d = recording_manual();
+    d.handle(on(1_000));
+    d.handle(Event::ManualStop { at_ms: 1_500 });
+    d.handle(gone(2_000));
+    d.handle(Event::ManualStart { at_ms: 3_000 });
+    for ev in [quiet(4_000), gone(5_000), gone(100_000)] {
+        assert!(d.handle(ev).is_empty());
+    }
 }
 
 #[test]
