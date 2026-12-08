@@ -342,6 +342,33 @@ fn drop_agreed_prefix(item: String) -> String {
 /// Merges partial results: summaries are joined by blank lines; list items
 /// are de-duplicated case/punctuation-insensitively keeping the first form;
 /// duplicate action items fill in a missing owner/deadline from later ones.
+/// The model's consolidation of the part summaries, unless it lost them: a result without a
+/// summary, or without topic details the parts had, gives way to the mechanical `merged`;
+/// otherwise any field it left empty is taken from `merged`.
+pub fn keep_consolidated(reduced: MapResult, merged: MapResult) -> MapResult {
+    let hollow = reduced.tom_tat.trim().is_empty()
+        || (reduced.noi_dung.is_empty() && !merged.noi_dung.is_empty());
+    if hollow {
+        return merged;
+    }
+    fn fill<T>(kept: Vec<T>, lost: Vec<T>) -> Vec<T> {
+        if kept.is_empty() {
+            lost
+        } else {
+            kept
+        }
+    }
+    MapResult {
+        tom_tat: reduced.tom_tat,
+        quyet_dinh: fill(reduced.quyet_dinh, merged.quyet_dinh),
+        viec_can_lam: fill(reduced.viec_can_lam, merged.viec_can_lam),
+        cau_hoi_mo: fill(reduced.cau_hoi_mo, merged.cau_hoi_mo),
+        chu_de: fill(reduced.chu_de, merged.chu_de),
+        muc_rieng: fill(reduced.muc_rieng, merged.muc_rieng),
+        noi_dung: reduced.noi_dung,
+    }
+}
+
 pub fn reduce(results: &[MapResult]) -> MapResult {
     let tom_tat = results
         .iter()

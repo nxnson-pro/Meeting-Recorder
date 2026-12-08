@@ -22,7 +22,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         started_at: meta.started_at,
         duration_ms,
         summary: Default::default(),
-        options: Default::default(),
+        // same options as the app's summarize stage
+        options: mr_core::template::SummaryOptions {
+            meeting_type: meta.meeting_type,
+            speakers: meta.speaker_names.clone(),
+        },
     };
     let model = std::env::var("MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let mut client = OllamaClient::new(&model, DEFAULT_PORT)?;

@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mr_core::mapreduce::{
-    estimate_tokens, parse_map_result, plan_summary, reduce, split_into_parts, MapResult,
-    SummaryPlan, DEFAULT_PART_BUDGET_TOKENS, MAX_LLM_OUTPUT_BYTES,
+    estimate_tokens, keep_consolidated, parse_map_result, plan_summary, reduce, split_into_parts,
+    MapResult, SummaryPlan, DEFAULT_PART_BUDGET_TOKENS, MAX_LLM_OUTPUT_BYTES,
 };
 use mr_core::note::{render_note, MeetingNote};
 use mr_core::prompt::{
@@ -95,10 +95,15 @@ pub fn summarize_cached(
             } else {
                 vec![merged.clone()]
             };
-            let result = reduce_messages_with(&input, opts)
+            // a consolidation that lost the parts' content (qwen3 sometimes returns only the
+            // topic) gives way to the mechanical merge
+            let result = match reduce_messages_with(&input, opts)
                 .map_err(AiError::from)
                 .and_then(|msgs| call(model, &msgs, &schema, true))
-                .unwrap_or(merged);
+            {
+                Ok(reduced) => keep_consolidated(reduced, merged),
+                Err(_) => merged,
+            };
             progress(total, total);
             Ok(result)
         }
@@ -384,6 +389,21 @@ mod tests {
         let mut m = Scripted::new(&outputs);
         let r = summarize(&t, &mut m, &mut |_, _| {}).unwrap();
         assert_eq!(r.quyet_dinh, vec!["Release thứ sáu"]); // de-duplicated
+        assert_eq!(r.viec_can_lam.len(), 1);
+    }
+
+    #[test]
+    fn hollow_reduce_keeps_the_part_summaries() {
+        let t = long_transcript();
+        let SummaryPlan::MapReduce { parts } = plan_summary(&t, DEFAULT_PART_BUDGET_TOKENS) else {
+            panic!()
+        };
+        let mut outputs: Vec<&str> = vec![OK; parts.len()];
+        outputs.push(r#"{"tom_tat":"","quyet_dinh":[],"viec_can_lam":[],"cau_hoi_mo":[],"chu_de":["release"],"noi_dung":[]}"#);
+        let mut m = Scripted::new(&outputs);
+        let r = summarize(&t, &mut m, &mut |_, _| {}).unwrap();
+        assert!(r.tom_tat.contains("Nhóm chốt lịch release."), "{r:?}");
+        assert_eq!(r.quyet_dinh, vec!["Release thứ sáu"]);
         assert_eq!(r.viec_can_lam.len(), 1);
     }
 

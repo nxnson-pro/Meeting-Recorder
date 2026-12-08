@@ -344,3 +344,46 @@ fn placeholder_owner_and_deadline_become_none() {
         item("Gửi báo giá", Some("Anh Trung"), Some("thứ 6"))
     );
 }
+
+#[test]
+fn a_hollow_consolidation_falls_back_to_the_merged_parts() {
+    // seen with qwen3:8b on a 90-minute meeting: the reduce call kept only the topic
+    let merged = MapResult {
+        tom_tat: "Bàn về extend ổ đĩa và quota.".into(),
+        quyet_dinh: strings(&["Các team tích hợp check quota"]),
+        chu_de: strings(&["Extend ổ đĩa", "Quota storage"]),
+        noi_dung: vec![TopicNotes {
+            chu_de: "Extend ổ đĩa".into(),
+            y: strings(&["Hợp đồng quyết định có extend được không"]),
+            chot: vec![],
+        }],
+        ..Default::default()
+    };
+    let hollow = MapResult {
+        chu_de: strings(&["Quy trình extend ổ đĩa"]),
+        ..Default::default()
+    };
+    assert_eq!(keep_consolidated(hollow, merged.clone()), merged);
+}
+
+#[test]
+fn a_consolidation_keeps_its_wording_and_gets_lost_fields_back() {
+    let merged = MapResult {
+        tom_tat: "a. b.".into(),
+        quyet_dinh: strings(&["Chốt A"]),
+        cau_hoi_mo: strings(&["Hỏi B?"]),
+        chu_de: strings(&["X"]),
+        ..Default::default()
+    };
+    let reduced = MapResult {
+        tom_tat: "Tóm gọn.".into(),
+        quyet_dinh: strings(&["Chốt A gọn"]),
+        chu_de: strings(&["X gọn"]),
+        ..Default::default()
+    };
+    let kept = keep_consolidated(reduced, merged);
+    assert_eq!(kept.tom_tat, "Tóm gọn.");
+    assert_eq!(kept.quyet_dinh, strings(&["Chốt A gọn"]));
+    assert_eq!(kept.chu_de, strings(&["X gọn"]));
+    assert_eq!(kept.cau_hoi_mo, strings(&["Hỏi B?"]));
+}
