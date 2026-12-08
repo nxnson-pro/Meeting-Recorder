@@ -4,7 +4,7 @@ use mr_core::transcript::RawSegment;
 use std::path::PathBuf;
 
 /// Writes `secs` of 16 kHz mono audio: loud (0.5) inside `voiced` ms ranges, silent elsewhere.
-fn wav(dir: &Path, name: &str, secs: u32, voiced: &[(u32, u32)]) -> PathBuf {
+pub(crate) fn wav(dir: &Path, name: &str, secs: u32, voiced: &[(u32, u32)]) -> PathBuf {
     let path = dir.join(name);
     let spec = hound::WavSpec {
         channels: 1,
@@ -23,7 +23,7 @@ fn wav(dir: &Path, name: &str, secs: u32, voiced: &[(u32, u32)]) -> PathBuf {
 }
 
 /// VAD that reports runs of non-zero samples (exact for the synthetic files above).
-struct EnergyVad;
+pub(crate) struct EnergyVad;
 impl VoiceDetector for EnergyVad {
     fn voiced_regions(&mut self, pcm: &[f32]) -> Result<Vec<(Millis, Millis)>> {
         let mut out = Vec::new();
@@ -48,14 +48,14 @@ impl VoiceDetector for EnergyVad {
 
 /// Transcriber that emits one segment per voiced run inside the slice, with a fixed text
 /// queue so tests can assert which call produced what.
-struct ScriptedTranscriber {
+pub(crate) struct ScriptedTranscriber {
     texts: Vec<&'static str>,
-    calls: usize,
-    slice_lens_ms: Vec<usize>,
-    contexts: Vec<String>,
+    pub(crate) calls: usize,
+    pub(crate) slice_lens_ms: Vec<usize>,
+    pub(crate) contexts: Vec<String>,
 }
 impl ScriptedTranscriber {
-    fn new(texts: &[&'static str]) -> Self {
+    pub(crate) fn new(texts: &[&'static str]) -> Self {
         Self {
             texts: texts.to_vec(),
             calls: 0,

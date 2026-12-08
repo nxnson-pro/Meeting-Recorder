@@ -1,6 +1,9 @@
 //! whisper.cpp through `whisper-rs`: transcription and Silero VAD.
 
+use std::ffi::c_void;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use mr_core::clock::Millis;
 use mr_core::transcript::RawSegment;
@@ -42,12 +45,31 @@ impl Default for WhisperOptions {
     }
 }
 
+impl WhisperOptions {
+    /// For transcribing while recording: fewer threads so audio capture and the rest of the
+    /// machine stay responsive. Output settings are the batch ones (results stay reusable).
+    pub fn live() -> Self {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        Self {
+            threads: live_threads(cores),
+            ..Self::default()
+        }
+    }
+}
+
+fn live_threads(cores: usize) -> i32 {
+    (cores / 4).clamp(2, 4) as i32
+}
+
 /// Holds the loaded model (≈1 GB RAM for turbo-q5). Drop it before running the LLM.
 pub struct WhisperTranscriber {
     // `state` borrows nothing from `ctx` at the type level, but must not outlive it: keep order.
     state: WhisperState,
     _ctx: WhisperContext,
     options: WhisperOptions,
+    abort: Option<Arc<AtomicBool>>,
 }
 
 impl WhisperTranscriber {
@@ -63,12 +85,34 @@ impl WhisperTranscriber {
             state,
             _ctx: ctx,
             options,
+            abort: None,
         })
     }
+
+    /// While `flag` is set, transcription stops as soon as whisper checks it (between
+    /// compute steps) and returns [`AiError::Cancelled`]. The caller resets it.
+    pub fn set_abort_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.abort = Some(flag);
+    }
+
+    fn aborted(&self) -> bool {
+        self.abort
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+}
+
+/// whisper.cpp abort callback; `data` is the `AtomicBool` of [`WhisperTranscriber::abort`].
+unsafe extern "C" fn abort_requested(data: *mut c_void) -> bool {
+    // SAFETY: set in `transcribe` to an `Arc<AtomicBool>` that outlives the `full` call.
+    unsafe { (*(data as *const AtomicBool)).load(Ordering::Relaxed) }
 }
 
 impl Transcriber for WhisperTranscriber {
     fn transcribe(&mut self, pcm_16k: &[f32], context: &str) -> Result<Vec<RawSegment>> {
+        if self.aborted() {
+            return Err(AiError::Cancelled);
+        }
         let strategy = if self.options.beam_size > 1 {
             SamplingStrategy::BeamSearch {
                 beam_size: self.options.beam_size,
@@ -91,9 +135,20 @@ impl Transcriber for WhisperTranscriber {
         if !prompt.is_empty() {
             params.set_initial_prompt(&prompt);
         }
-        self.state
-            .full(params, pcm_16k)
-            .map_err(|e| AiError::Whisper(e.to_string()))?;
+        if let Some(flag) = &self.abort {
+            // SAFETY: the callback only reads the flag, which `self.abort` keeps alive while
+            // `full` runs. (whisper-rs' `set_abort_callback_safe` casts its boxed closure to
+            // the wrong type, so it is not used.)
+            unsafe {
+                params.set_abort_callback(Some(abort_requested));
+                params.set_abort_callback_user_data(Arc::as_ptr(flag) as *mut c_void);
+            }
+        }
+        let result = self.state.full(params, pcm_16k);
+        if self.aborted() {
+            return Err(AiError::Cancelled);
+        }
+        result.map_err(|e| AiError::Whisper(e.to_string()))?;
 
         let mut out = Vec::new();
         for segment in self.state.as_iter() {
@@ -183,6 +238,21 @@ fn centis_to_ms(t: i64) -> Millis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_options_leave_cores_for_the_recorder() {
+        let live = WhisperOptions::live();
+        let batch = WhisperOptions::default();
+        assert!((2..=4).contains(&live.threads), "{}", live.threads);
+        assert!(live.threads <= batch.threads.max(2));
+        // same output as batch: only speed settings differ
+        assert_eq!(live.beam_size, batch.beam_size);
+        assert_eq!(live.language, batch.language);
+        assert_eq!(live_threads(1), 2);
+        assert_eq!(live_threads(10), 2);
+        assert_eq!(live_threads(12), 3);
+        assert_eq!(live_threads(32), 4);
+    }
 
     #[test]
     fn prompt_combines_glossary_and_context() {

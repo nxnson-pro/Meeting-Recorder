@@ -274,3 +274,236 @@ fn trim_overlap_is_noop_without_overlap_or_bad_index() {
     assert_eq!(trim_overlap(v.clone(), &chunks, 1), v);
     assert_eq!(trim_overlap(v.clone(), &chunks, 9), v);
 }
+
+// --- plan_closed_chunks (live transcription while recording) ---
+
+const OPEN: CloseMode = CloseMode::OPEN;
+
+type Span = (Millis, Millis);
+
+fn closed(
+    v: &[(Millis, Millis)],
+    window_start: Millis,
+    available: Millis,
+    mode: CloseMode,
+) -> (Vec<Span>, Option<Span>, Millis) {
+    let p = plan_closed_chunks(v, window_start, available, mode, &ChunkConfig::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    (
+        p.chunks.iter().map(|c| (c.start_ms, c.end_ms)).collect(),
+        p.next.map(|c| (c.start_ms, c.end_ms)),
+        p.next_cursor,
+    )
+}
+
+#[test]
+fn open_mode_defaults() {
+    assert_eq!(
+        CloseMode::OPEN,
+        CloseMode::Open {
+            guard_ms: 3_000,
+            min_commit_ms: 45_000,
+            force_ms: 300_000
+        }
+    );
+}
+
+#[test]
+fn closed_silence_only_advances_cursor_to_the_guard() {
+    assert_eq!(closed(&[], 0, 60_000, OPEN), (vec![], None, 57_000));
+    // never moves backwards
+    assert_eq!(closed(&[], 58_000, 60_000, OPEN), (vec![], None, 58_000));
+    assert_eq!(closed(&[], 0, 1_000, OPEN), (vec![], None, 0));
+}
+
+#[test]
+fn closed_speech_gap_speech_commits_only_the_closed_chunk() {
+    // 1–60 s and 70–130 s do not fit one 90 s chunk; the second is still being spoken
+    let (chunks, next, cursor) = closed(&[(1_000, 60_000), (70_000, 130_000)], 0, 130_000, OPEN);
+    assert_eq!(chunks, [(800, 60_200)]);
+    assert_eq!(next, Some((69_800, 130_000)));
+    assert_eq!(cursor, 69_800);
+}
+
+#[test]
+fn closed_voiced_tail_is_not_committed() {
+    let (chunks, next, cursor) = closed(&[(1_000, 60_000)], 0, 60_000, OPEN);
+    assert!(chunks.is_empty());
+    assert_eq!(next, Some((800, 60_000)));
+    assert_eq!(cursor, 800);
+}
+
+#[test]
+fn closed_trailing_chunk_needs_min_length_and_trailing_silence() {
+    // too short
+    let (chunks, _, cursor) = closed(&[(1_000, 20_000)], 0, 30_000, OPEN);
+    assert!(chunks.is_empty());
+    assert_eq!(cursor, 800);
+    // long enough but silence after it shorter than the guard
+    let (chunks, _, _) = closed(&[(1_000, 50_000)], 0, 52_000, OPEN);
+    assert!(chunks.is_empty());
+    // long enough and followed by real silence
+    let (chunks, next, cursor) = closed(&[(1_000, 50_000)], 0, 60_000, OPEN);
+    assert_eq!(chunks, [(800, 50_200)]);
+    assert_eq!(next, None);
+    assert_eq!(cursor, 57_000);
+}
+
+#[test]
+fn closed_chunk_inside_the_guard_waits() {
+    // the first chunk is closed by packing but its padded end is within 3 s of the end
+    let (chunks, next, cursor) = closed(&[(0, 88_000), (90_000, 95_000)], 0, 90_500, OPEN);
+    assert!(chunks.is_empty());
+    assert_eq!(next, Some((0, 88_200)));
+    assert_eq!(cursor, 0);
+}
+
+#[test]
+fn closed_hard_split_waits_then_forces() {
+    // 200 s monologue still going: piece sizes depend on its final length -> wait
+    let (chunks, next, cursor) = closed(&[(0, 200_000)], 0, 200_000, OPEN);
+    assert!(chunks.is_empty());
+    assert_eq!(next, Some((0, 67_334)));
+    assert_eq!(cursor, 0);
+    // past 5 min: commit all but the last piece, resume at the overlap cut
+    let (chunks, next, cursor) = closed(&[(0, 310_000)], 0, 310_000, OPEN);
+    assert_eq!(chunks, [(0, 78_250), (77_250, 155_500), (154_500, 232_750)]);
+    assert_eq!(next, Some((231_750, 310_000)));
+    assert_eq!(cursor, 232_250);
+    // the rest starts at the cut
+    let (chunks, next, cursor) = closed(&[(0, 320_000)], 232_250, 320_000, OPEN);
+    assert!(chunks.is_empty());
+    assert_eq!(next, Some((232_250, 320_000)));
+    assert_eq!(cursor, 232_250);
+}
+
+#[test]
+fn closed_finished_hard_split_commits_all_pieces() {
+    let (chunks, next, cursor) = closed(&[(0, 200_000), (250_000, 251_000)], 0, 251_000, OPEN);
+    assert_eq!(chunks, [(0, 67_334), (66_334, 133_668), (132_668, 200_200)]);
+    assert_eq!(next, Some((249_800, 251_000)));
+    assert_eq!(cursor, 249_800);
+}
+
+#[test]
+fn closed_window_ignores_audio_before_the_cursor() {
+    let (chunks, next, cursor) =
+        closed(&[(1_000, 60_000), (70_000, 130_000)], 69_800, 140_000, OPEN);
+    assert_eq!(chunks, [(69_800, 130_200)]);
+    assert_eq!(next, None);
+    assert_eq!(cursor, 137_000);
+}
+
+#[test]
+fn closed_final_from_zero_equals_plan_chunks() {
+    let cfg = ChunkConfig::default();
+    let cases: [(&[(Millis, Millis)], Millis); 5] = [
+        (&[], 10_000),
+        (&[(1_000, 5_000), (100_000, 110_000)], 120_000),
+        (&[(0, 200_000)], 200_000),
+        (
+            &[(0, 10_000), (20_000, 120_000), (130_000, 140_000)],
+            150_000,
+        ),
+        (&[(0, 40_000), (45_000, 85_000), (88_000, 100_000)], 100_000),
+    ];
+    for (v, total) in cases {
+        let p = plan_closed_chunks(v, 0, total, CloseMode::Final, &cfg).unwrap();
+        assert_eq!(p.chunks, plan_chunks(v, total, &cfg).unwrap(), "{v:?}");
+        assert_eq!(p.next, None);
+        assert_eq!(p.next_cursor, total);
+    }
+}
+
+#[test]
+fn closed_rejects_invalid_config() {
+    let bad = ChunkConfig {
+        max_ms: 0,
+        ..ChunkConfig::default()
+    };
+    assert!(plan_closed_chunks(&[], 0, 1_000, OPEN, &bad).is_err());
+}
+
+#[test]
+fn resume_point_is_the_next_start_or_the_overlap_cut() {
+    let a = Chunk {
+        start_ms: 0,
+        end_ms: 10_000,
+    };
+    let b = Chunk {
+        start_ms: 12_000,
+        end_ms: 20_000,
+    };
+    assert_eq!(resume_point(&a, &b), 12_000);
+    let c = Chunk {
+        start_ms: 9_000,
+        end_ms: 20_000,
+    };
+    assert_eq!(resume_point(&a, &c), 9_500);
+}
+
+/// Talk/silence pattern with one 400 s monologue, deterministic.
+fn meeting_regions(total: Millis) -> Vec<(Millis, Millis)> {
+    let mut seed: u64 = 7;
+    let mut rnd = |lo: Millis, hi: Millis| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        lo + (seed >> 33) % (hi - lo)
+    };
+    let mut out = Vec::new();
+    let mut t = rnd(0, 5_000);
+    while t < total {
+        let len = if out.len() == 20 {
+            400_000
+        } else {
+            rnd(300, 40_000)
+        };
+        out.push((t, (t + len).min(total)));
+        t += len + rnd(100, 9_000);
+    }
+    out
+}
+
+#[test]
+fn closed_growing_track_covers_every_voiced_region_once() {
+    let cfg = ChunkConfig::default();
+    let total: Millis = 1_500_000;
+    let voiced = meeting_regions(total);
+    let mut cursor = 0;
+    let mut all: Vec<Chunk> = Vec::new();
+    let mut available = 0;
+    while available < total {
+        available = (available + 7_000).min(total);
+        let seen: Vec<_> = voiced
+            .iter()
+            .map(|&(s, e)| (s, e.min(available)))
+            .filter(|&(s, e)| e > s)
+            .collect();
+        let p = plan_closed_chunks(&seen, cursor, available, OPEN, &cfg).unwrap();
+        assert!(p.next_cursor >= cursor, "cursor moved back at {available}");
+        all.extend(&p.chunks);
+        cursor = p.next_cursor;
+    }
+    let p = plan_closed_chunks(&voiced, cursor, total, CloseMode::Final, &cfg).unwrap();
+    all.extend(&p.chunks);
+
+    for w in all.windows(2) {
+        assert!(w[0].start_ms < w[1].start_ms, "{w:?}");
+        // only hard-split pieces overlap, and by at most the configured overlap
+        assert!(w[1].start_ms + cfg.overlap_ms >= w[0].end_ms, "{w:?}");
+    }
+    for c in &all {
+        assert!(
+            c.end_ms > c.start_ms && c.end_ms - c.start_ms <= cfg.max_ms,
+            "{c:?}"
+        );
+    }
+    for &(s, e) in &voiced {
+        let mut at = s;
+        for c in &all {
+            if c.start_ms <= at && c.end_ms > at {
+                at = c.end_ms;
+            }
+        }
+        assert!(at >= e, "voiced {s}..{e} not covered (stopped at {at})");
+    }
+}

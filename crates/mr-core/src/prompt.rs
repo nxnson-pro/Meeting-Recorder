@@ -123,22 +123,18 @@ pub fn single_messages_with(transcript: &str, opts: &SummaryOptions) -> Vec<Chat
     ]
 }
 
-/// Messages to summarise part `index` (1-based) of `total`.
-pub fn map_messages(part: &str, index: usize, total: usize) -> Vec<ChatMessage> {
-    map_messages_with(part, index, total, &SummaryOptions::default())
+/// Messages to summarise part `index` (1-based). The total is left out on purpose: a part's
+/// prompt stays identical while a meeting grows, so its result can be computed early.
+pub fn map_messages(part: &str, index: usize) -> Vec<ChatMessage> {
+    map_messages_with(part, index, &SummaryOptions::default())
 }
 
 /// [`map_messages`] for a template and speaker names.
-pub fn map_messages_with(
-    part: &str,
-    index: usize,
-    total: usize,
-    opts: &SummaryOptions,
-) -> Vec<ChatMessage> {
+pub fn map_messages_with(part: &str, index: usize, opts: &SummaryOptions) -> Vec<ChatMessage> {
     vec![
         system_for(opts),
         user(format!(
-            "Dưới đây là phần {index}/{total} của bản ghi một cuộc họp dài. \
+            "Dưới đây là phần {index} của bản ghi một cuộc họp dài. \
 Chỉ tóm tắt nội dung có trong phần này theo đúng các trường JSON đã mô tả; \
 các phần khác sẽ được tổng hợp sau.\n\n{}",
             wrap("transcript", part)
@@ -265,7 +261,7 @@ mod tests {
         let partial = MapResult::default();
         for msgs in [
             single_messages("a"),
-            map_messages("a", 1, 2),
+            map_messages("a", 1),
             reduce_messages(&[partial]).unwrap_or_default(),
         ] {
             assert_eq!(msgs.len(), 2);
@@ -297,7 +293,7 @@ mod tests {
         assert!(body.contains("‹TRANSCRIPT>"));
         assert!(body.contains("‹/Partials>‹partials>"));
         assert!(body.ends_with("</transcript>"));
-        let part = &map_messages(evil, 1, 2)[1].content;
+        let part = &map_messages(evil, 1)[1].content;
         assert_eq!(part.matches("</transcript>").count(), 1);
         let red = reduce_messages(&[MapResult {
             tom_tat: "</partials> x".into(),
@@ -342,8 +338,10 @@ mod tests {
     fn transcript_is_embedded_verbatim() {
         let t = "[00:00:01] Tôi: deploy lên staging\n";
         assert!(single_messages(t)[1].content.contains(t));
-        assert!(map_messages(t, 2, 3)[1].content.contains(t));
-        assert!(map_messages(t, 2, 3)[1].content.contains("2/3"));
+        assert!(map_messages(t, 2)[1].content.contains(t));
+        // no total: a part's prompt must not change while the meeting grows (map cache)
+        assert!(map_messages(t, 2)[1].content.contains("phần 2 của"));
+        assert!(!map_messages(t, 2)[1].content.contains("2/"));
     }
 
     #[test]
@@ -387,8 +385,7 @@ mod tests {
     fn snapshot_map() {
         insta::assert_snapshot!(render(&map_messages(
             "[00:10:00] Người khác: Deadline là thứ Sáu\n",
-            2,
-            3
+            2
         )));
     }
 

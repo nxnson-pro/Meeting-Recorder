@@ -8,18 +8,22 @@
 //! * a batch whose output is unusable keeps its original lines;
 //! * the original transcript is saved as `transcript.raw.json` / `.raw.txt` before the
 //!   corrected one replaces it, and its presence marks the meeting as already corrected.
+//!
+//! Lines proofread while recording are kept in a [`ProofreadCache`] and not sent again.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 
 use mr_core::prompt::{neutralize_tags, ChatMessage, ChatRole};
 use mr_core::transcript::{to_plain_text, Segment, Speaker};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::ollama::ChatModel;
 use crate::pipeline::{write_atomic, write_transcript_files};
-use crate::{AiError, Result};
+use crate::{sha256_hex, AiError, Result};
 
 /// Characters of transcript lines per LLM call (≈ 1k tokens in, about the same out).
 pub const BATCH_CHARS: usize = 2_500;
@@ -64,6 +68,52 @@ pub struct CorrectionStats {
     pub skipped: bool,
 }
 
+/// Proofread lines by content, so lines corrected while recording are not sent again
+/// (`live/proofread.json`). Key: speaker, text, glossary and model; value: the line as it
+/// should read (the original if the model kept it).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProofreadCache {
+    lines: BTreeMap<String, String>,
+}
+
+impl ProofreadCache {
+    /// Reads `path`; a missing or unreadable file gives an empty cache.
+    pub fn load(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let json = serde_json::to_string(self).map_err(std::io::Error::other)?;
+        write_atomic(path, &json)
+    }
+
+    pub fn key(segment: &Segment, glossary: &str, model: &str) -> String {
+        let glossary = glossary.split_whitespace().collect::<Vec<_>>().join(" ");
+        let id = json!([segment.speaker.label(), segment.text, glossary, model]);
+        sha256_hex(id.to_string().as_bytes())
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.lines.get(key).map(String::as_str)
+    }
+
+    pub fn insert(&mut self, key: String, text: String) {
+        self.lines.insert(key, text);
+    }
+
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
 #[derive(Deserialize)]
 struct Output {
     #[serde(default)]
@@ -94,22 +144,30 @@ fn schema() -> Value {
 }
 
 /// Splits line indices into batches of at most `BATCH_CHARS` characters (≥ 1 line each).
-fn batches(segments: &[Segment]) -> Vec<std::ops::Range<usize>> {
+fn batches(segments: &[Segment]) -> Vec<Range<usize>> {
+    batches_for(segments, &vec![true; segments.len()])
+}
+
+/// [`batches`] over the lines with `needs[i]` only: a batch never spans a line not needed.
+fn batches_for(segments: &[Segment], needs: &[bool]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
-    let mut start = 0;
-    let mut chars = 0;
+    let mut current: Option<(usize, usize)> = None; // (start, chars)
     for (i, s) in segments.iter().enumerate() {
-        let len = s.text.chars().count() + 16;
-        if i > start && chars + len > BATCH_CHARS {
-            out.push(start..i);
-            start = i;
-            chars = 0;
+        if !needs.get(i).copied().unwrap_or(false) {
+            out.extend(current.take().map(|(start, _)| start..i));
+            continue;
         }
-        chars += len;
+        let len = s.text.chars().count() + 16;
+        current = match current {
+            Some((start, chars)) if chars + len > BATCH_CHARS => {
+                out.push(start..i);
+                Some((i, len))
+            }
+            Some((start, chars)) => Some((start, chars + len)),
+            None => Some((i, len)),
+        };
     }
-    if start < segments.len() {
-        out.push(start..segments.len());
-    }
+    out.extend(current.map(|(start, _)| start..segments.len()));
     out
 }
 
@@ -121,11 +179,7 @@ fn line(i: Option<usize>, s: &Segment) -> String {
     }
 }
 
-fn messages(
-    segments: &[Segment],
-    batch: &std::ops::Range<usize>,
-    glossary: &str,
-) -> Vec<ChatMessage> {
+fn messages(segments: &[Segment], batch: &Range<usize>, glossary: &str) -> Vec<ChatMessage> {
     let before = &segments[batch.start.saturating_sub(CONTEXT_BEFORE)..batch.start];
     let after = &segments[batch.end..(batch.end + CONTEXT_AFTER).min(segments.len())];
     let mut body = String::new();
@@ -255,12 +309,57 @@ pub fn correct_segments(
     model: &mut dyn ChatModel,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Vec<Segment>, CorrectionStats)> {
+    let (out, stats, _) = correct_batches(segments, &batches(segments), glossary, model, progress)?;
+    Ok((out, stats))
+}
+
+/// [`correct_segments`] that takes lines found in `cache` from it and sends only the others
+/// (with their neighbours as context). Lines the model answered for are added to `cache`;
+/// lines of a failed batch are not, so they are retried next time.
+pub fn correct_segments_cached(
+    segments: &[Segment],
+    glossary: &str,
+    model: &mut dyn ChatModel,
+    cache: &mut ProofreadCache,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Vec<Segment>, CorrectionStats)> {
+    let model_name = model.model_name().to_owned();
+    let keys: Vec<String> = segments
+        .iter()
+        .map(|s| ProofreadCache::key(s, glossary, &model_name))
+        .collect();
+    let needs: Vec<bool> = keys.iter().map(|k| cache.get(k).is_none()).collect();
+    let batches = batches_for(segments, &needs);
+    let (mut out, mut stats, answered) =
+        correct_batches(segments, &batches, glossary, model, progress)?;
+    for (i, key) in keys.into_iter().enumerate() {
+        if let Some(cached) = cache.get(&key) {
+            if cached != segments[i].text {
+                out[i].text = cached.to_owned();
+                stats.changed += 1;
+            }
+        } else if answered[i] {
+            cache.insert(key, out[i].text.clone());
+        }
+    }
+    Ok((out, stats))
+}
+
+/// Runs the LLM on `batches` of `segments`. Also returns which lines were in a batch whose
+/// output was usable.
+fn correct_batches(
+    segments: &[Segment],
+    batches: &[Range<usize>],
+    glossary: &str,
+    model: &mut dyn ChatModel,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Vec<Segment>, CorrectionStats, Vec<bool>)> {
     let mut out = segments.to_vec();
+    let mut answered = vec![false; segments.len()];
     let mut stats = CorrectionStats {
         lines: segments.len(),
         ..Default::default()
     };
-    let batches = batches(segments);
     let total = batches.len() as u32;
     progress(0, total);
     let schema = schema();
@@ -277,6 +376,7 @@ pub fn correct_segments(
         };
         match parsed {
             Some(output) => {
+                answered[batch.clone()].fill(true);
                 for l in output.lines {
                     if !batch.contains(&l.i) {
                         continue; // context line or invented index
@@ -298,7 +398,7 @@ pub fn correct_segments(
         }
         progress(n as u32 + 1, total);
     }
-    Ok((out, stats))
+    Ok((out, stats, answered))
 }
 
 /// Proofreads `transcript.json` in `dir` once: keeps the original as `transcript.raw.*`
@@ -307,6 +407,18 @@ pub fn correct_meeting(
     dir: &Path,
     glossary: &str,
     model: &mut dyn ChatModel,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<CorrectionStats> {
+    correct_meeting_cached(dir, glossary, model, None, progress)
+}
+
+/// [`correct_meeting`] with lines proofread while recording taken from `cache` (see
+/// [`correct_segments_cached`]). The caller saves the cache if it wants to keep it.
+pub fn correct_meeting_cached(
+    dir: &Path,
+    glossary: &str,
+    model: &mut dyn ChatModel,
+    cache: Option<&mut ProofreadCache>,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<CorrectionStats> {
     if dir.join(RAW_JSON).exists() {
@@ -318,7 +430,10 @@ pub fn correct_meeting(
     let json = fs::read_to_string(dir.join("transcript.json"))?;
     let segments: Vec<Segment> =
         serde_json::from_str(&json).map_err(|e| AiError::Llm(format!("transcript.json: {e}")))?;
-    let (fixed, stats) = correct_segments(&segments, glossary, model, progress)?;
+    let (fixed, stats) = match cache {
+        Some(cache) => correct_segments_cached(&segments, glossary, model, cache, progress)?,
+        None => correct_segments(&segments, glossary, model, progress)?,
+    };
     // Backup first: if we crash after this, the raw files exist and the meeting counts as
     // corrected, but transcript.* is still the original — nothing is lost.
     write_atomic(&dir.join(RAW_TXT), &to_plain_text(&segments))?;
@@ -529,5 +644,149 @@ mod tests {
         let again = correct_meeting(dir.path(), "", &mut m, &mut |_, _| {}).unwrap();
         assert!(again.skipped);
         assert_eq!(m.prompts.len(), 1);
+    }
+
+    fn cache_with(segs: &[Segment], fixed: &[&str], glossary: &str) -> ProofreadCache {
+        let mut c = ProofreadCache::default();
+        for (s, f) in segs.iter().zip(fixed) {
+            c.insert(ProofreadCache::key(s, glossary, "scripted"), (*f).into());
+        }
+        c
+    }
+
+    #[test]
+    fn masked_batches_equal_plain_batches_when_every_line_is_needed() {
+        let segs: Vec<Segment> = (0..200)
+            .map(|i| seg(i, &"lời nói khá dài trong cuộc họp ".repeat(3)))
+            .collect();
+        assert_eq!(batches_for(&segs, &[true; 200]), batches(&segs));
+        let mut needs = [false; 200];
+        needs[10..13].copy_from_slice(&[true; 3]);
+        needs[150] = true;
+        assert_eq!(batches_for(&segs, &needs), [10..13, 150..151]);
+    }
+
+    #[test]
+    fn cached_lines_are_reused_and_only_new_lines_sent_with_context() {
+        let segs: Vec<Segment> = (0..6).map(|i| seg(i, &format!("dong so {i}"))).collect();
+        let mut cache = cache_with(
+            &segs[..4],
+            &["Dòng số 0.", "Dòng số 1.", "Dòng số 2.", "Dòng số 3."],
+            "",
+        );
+        let mut m = Scripted {
+            outputs: vec![Ok(
+                r#"{"lines":[{"i":4,"text":"Dòng số 4."},{"i":5,"text":"Dòng số 5."}]}"#.into(),
+            )],
+            prompts: vec![],
+        };
+        let (out, stats) =
+            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Dòng số 0.",
+                "Dòng số 1.",
+                "Dòng số 2.",
+                "Dòng số 3.",
+                "Dòng số 4.",
+                "Dòng số 5."
+            ]
+        );
+        assert_eq!((stats.lines, stats.changed), (6, 6));
+        assert_eq!(m.prompts.len(), 1);
+        let p = &m.prompts[0];
+        assert!(
+            p.contains("CẦN SỬA:\n[4] Tôi: dong so 4\n[5] Người khác: dong so 5\n"),
+            "{p}"
+        );
+        // neighbours are context (as transcribed), cached lines are not sent for correction
+        assert!(
+            p.contains("NGỮ CẢNH TRƯỚC (không sửa):\n- Người khác: dong so 1\n"),
+            "{p}"
+        );
+        assert!(!p.contains("[0]") && !p.contains("dong so 0"), "{p}");
+        assert_eq!(cache.len(), 6);
+
+        // everything cached now: no call at all
+        let (again, _) =
+            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        assert_eq!(again, out);
+        assert_eq!(m.prompts.len(), 1);
+    }
+
+    #[test]
+    fn unchanged_lines_are_cached_but_failed_batches_are_not() {
+        let segs = vec![seg(0, "mot"), seg(1, "hai")];
+        let mut cache = ProofreadCache::default();
+        let mut m = Scripted {
+            outputs: vec![Ok("không phải JSON".into()), Ok(r#"{"lines":[]}"#.into())],
+            prompts: vec![],
+        };
+        let (_, stats) =
+            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        assert_eq!(stats.failed_batches, 1);
+        assert!(cache.is_empty(), "a failed batch is retried next time");
+        let (out, _) =
+            correct_segments_cached(&segs, "", &mut m, &mut cache, &mut |_, _| {}).unwrap();
+        assert_eq!(out, segs);
+        assert_eq!(
+            cache.len(),
+            2,
+            "the model saw them and kept them as they are"
+        );
+    }
+
+    #[test]
+    fn cache_key_covers_speaker_text_glossary_and_model() {
+        let a = seg(0, "xin chao");
+        let k = ProofreadCache::key(&a, "Kubernetes", "qwen");
+        assert_eq!(k, ProofreadCache::key(&a, " Kubernetes ", "qwen"));
+        let mut other = a.clone();
+        other.speaker = Speaker::Others;
+        assert_ne!(k, ProofreadCache::key(&other, "Kubernetes", "qwen"));
+        let mut later = a.clone();
+        later.start_ms += 5_000; // timestamps do not matter
+        assert_eq!(k, ProofreadCache::key(&later, "Kubernetes", "qwen"));
+        assert_ne!(
+            k,
+            ProofreadCache::key(&seg(0, "xin chào"), "Kubernetes", "qwen")
+        );
+        assert_ne!(k, ProofreadCache::key(&a, "Kafka", "qwen"));
+        assert_ne!(k, ProofreadCache::key(&a, "Kubernetes", "llama"));
+    }
+
+    #[test]
+    fn cache_survives_a_restart_and_ignores_a_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("proofread.json");
+        assert!(ProofreadCache::load(&p).is_empty());
+        let cache = cache_with(&[seg(0, "a")], &["A."], "");
+        cache.save(&p).unwrap();
+        assert_eq!(ProofreadCache::load(&p), cache);
+        fs::write(&p, "{ torn").unwrap();
+        assert!(ProofreadCache::load(&p).is_empty());
+    }
+
+    #[test]
+    fn meeting_correction_can_come_from_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let segs = vec![seg(0, "xin chao")];
+        write_transcript_files(dir.path(), &segs).unwrap();
+        let mut cache = cache_with(&segs, &["Xin chào."], "");
+        let mut m = Scripted {
+            outputs: vec![],
+            prompts: vec![],
+        };
+        let stats =
+            correct_meeting_cached(dir.path(), "", &mut m, Some(&mut cache), &mut |_, _| {})
+                .unwrap();
+        assert_eq!(stats.changed, 1);
+        assert!(m.prompts.is_empty());
+        assert!(fs::read_to_string(dir.path().join("transcript.txt"))
+            .unwrap()
+            .contains("Xin chào."));
+        assert!(dir.path().join(RAW_JSON).exists());
     }
 }

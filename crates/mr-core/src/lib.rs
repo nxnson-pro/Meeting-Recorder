@@ -10,6 +10,7 @@ pub mod error;
 pub mod hallucination;
 pub mod job;
 mod lenient;
+pub mod live;
 pub mod mapreduce;
 pub mod meeting_id;
 pub mod note;

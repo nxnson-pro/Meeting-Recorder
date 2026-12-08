@@ -58,6 +58,26 @@ fn split_guarantees_budget_even_for_one_huge_word() {
 }
 
 #[test]
+fn split_is_prefix_stable_except_the_last_part() {
+    // a growing transcript keeps its closed parts byte-identical (map results can be cached)
+    let line = |i: usize| {
+        format!(
+            "[00:{:02}:{:02}] Tôi: câu số {i} về deploy\n",
+            i / 60,
+            i % 60
+        )
+    };
+    let full: String = (0..400).map(line).collect();
+    let parts_full = split_into_parts(&full, 200);
+    for n in [1, 37, 150, 399] {
+        let prefix: String = (0..n).map(line).collect();
+        let parts = split_into_parts(&prefix, 200);
+        let closed = &parts[..parts.len() - 1];
+        assert_eq!(closed, &parts_full[..closed.len()], "prefix of {n} lines");
+    }
+}
+
+#[test]
 fn split_drops_blank_lines_and_handles_missing_trailing_newline() {
     assert_eq!(split_into_parts("a\n\n   \nb", 100), ["a\nb\n"]);
     assert!(split_into_parts("", 100).is_empty());

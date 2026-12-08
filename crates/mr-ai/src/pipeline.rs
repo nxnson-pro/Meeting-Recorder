@@ -7,13 +7,13 @@
 use std::fs;
 use std::path::Path;
 
-use mr_core::chunking::{plan_chunks, trim_overlap, ChunkConfig};
+use mr_core::chunking::{plan_chunks, trim_overlap, Chunk, ChunkConfig};
 use mr_core::clock::Millis;
 use mr_core::dedup::{remove_echo, EchoConfig};
 use mr_core::hallucination::filter_hallucinations;
 use mr_core::srt::to_srt;
 use mr_core::transcript::{
-    coalesce, merge, offset_segments, to_plain_text, CoalesceConfig, Segment, Speaker,
+    coalesce, merge, offset_segments, to_plain_text, CoalesceConfig, RawSegment, Segment, Speaker,
 };
 
 use crate::{
@@ -90,16 +90,8 @@ pub fn transcribe_tracks(
         let pcm = read_wav_16k_mono(track.path)?;
         let mut previous = String::new();
         for (i, chunk) in chunks.iter().enumerate() {
-            let from = (chunk.start_ms as usize * SAMPLES_PER_MS).min(pcm.len());
-            let to = (chunk.end_ms as usize * SAMPLES_PER_MS).min(pcm.len());
-            let raw =
-                transcriber.transcribe(&pcm[from..to], tail_words(&previous, CONTEXT_CHARS))?;
-            let raw = trim_overlap(raw, chunks, i);
-            previous = raw
-                .iter()
-                .map(|s| s.text.trim())
-                .collect::<Vec<_>>()
-                .join(" ");
+            let raw = transcribe_chunk(transcriber, &pcm, 0, chunks, i, &previous)?;
+            previous = chunk_context(&raw);
             let placed = offset_segments(&raw, track.speaker, chunk.start_ms, track.offset_ms);
             match track.speaker {
                 Speaker::Me => mic.extend(placed),
@@ -110,15 +102,53 @@ pub fn transcribe_tracks(
         }
     }
 
-    let segments = merge(mic, others);
-    let segments = filter_hallucinations(segments);
-    let segments = remove_echo(segments, &EchoConfig::default());
-    let segments = coalesce(segments, &CoalesceConfig::default());
+    let segments = finish_segments(mic, others);
     Ok(TranscriptOutput {
         segments,
         chunks_total,
         duration_ms,
     })
+}
+
+/// whisper on `chunks[index]` (track-absolute) of `pcm`, which starts at `pcm_start_ms` on the
+/// track. Returns chunk-relative segments without the audio that belongs to an overlapping
+/// neighbour. `previous` = [`chunk_context`] of the previous chunk of the same track.
+pub fn transcribe_chunk(
+    transcriber: &mut dyn Transcriber,
+    pcm: &[f32],
+    pcm_start_ms: Millis,
+    chunks: &[Chunk],
+    index: usize,
+    previous: &str,
+) -> Result<Vec<RawSegment>> {
+    let chunk = chunks[index];
+    let sample = |ms: Millis| {
+        (ms.saturating_sub(pcm_start_ms) as usize)
+            .saturating_mul(SAMPLES_PER_MS)
+            .min(pcm.len())
+    };
+    let (from, to) = (sample(chunk.start_ms), sample(chunk.end_ms));
+    let raw = transcriber.transcribe(&pcm[from..to], tail_words(previous, CONTEXT_CHARS))?;
+    Ok(trim_overlap(raw, chunks, index))
+}
+
+/// whisper context for the chunk after one that produced `raw` (empty if it was silent).
+pub fn chunk_context(raw: &[RawSegment]) -> String {
+    let text = raw
+        .iter()
+        .map(|s| s.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    tail_words(&text, CONTEXT_CHARS).to_owned()
+}
+
+/// Global passes over all placed segments: merge both tracks, drop whisper hallucinations,
+/// drop mic echoes of the system track, coalesce.
+pub fn finish_segments(mic: Vec<Segment>, others: Vec<Segment>) -> Vec<Segment> {
+    let segments = merge(mic, others);
+    let segments = filter_hallucinations(segments);
+    let segments = remove_echo(segments, &EchoConfig::default());
+    coalesce(segments, &CoalesceConfig::default())
 }
 
 /// Standard meeting folder: `mic.wav` (Tôi) + `system.wav` (Người khác, shifted by
@@ -145,12 +175,16 @@ pub fn transcribe_meeting(
         },
     ];
     let out = transcribe_tracks(&tracks, transcriber, vad, progress)?;
-    // A fresh transcript replaces any earlier AI-corrected one and its raw backup.
+    replace_transcript(dir, &out.segments)?;
+    Ok(out)
+}
+
+/// Writes a fresh transcript; it replaces any earlier AI-corrected one and its raw backup.
+pub(crate) fn replace_transcript(dir: &Path, segments: &[Segment]) -> Result<()> {
     for stale in ["transcript.raw.json", "transcript.raw.txt"] {
         let _ = fs::remove_file(dir.join(stale));
     }
-    write_transcript_files(dir, &out.segments)?;
-    Ok(out)
+    write_transcript_files(dir, segments)
 }
 
 /// Writes transcript.json / .txt / .srt for `segments` (each atomically).
@@ -172,4 +206,4 @@ pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {
 
 #[cfg(test)]
 #[path = "pipeline_tests.rs"]
-mod tests;
+pub(crate) mod tests;

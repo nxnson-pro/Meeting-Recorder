@@ -4,10 +4,12 @@
 //! - [`Transcriber`] / [`VoiceDetector`]: traits so the pipeline is testable with fakes.
 //! - [`whisper`] (feature `whisper`): whisper.cpp via `whisper-rs` (Metal on macOS).
 //! - [`pipeline`]: two 16 kHz tracks → labelled, de-echoed transcript files.
+//! - [`incremental`]: the same while recording, chunk by chunk, persisted in `live/`.
 
 pub mod clip;
 pub mod correct;
 mod error;
+pub mod incremental;
 pub mod models;
 pub mod ollama;
 pub mod pipeline;
@@ -18,7 +20,7 @@ mod wav;
 pub mod whisper;
 
 pub use error::{AiError, Result};
-pub use wav::read_wav_16k_mono;
+pub use wav::{read_wav_16k_mono, read_wav_16k_mono_range, wav_available_ms};
 
 use mr_core::clock::Millis;
 use mr_core::transcript::RawSegment;
@@ -57,6 +59,15 @@ pub fn tail_words(text: &str, max_chars: usize) -> &str {
         Some(ws) if ws + 1 < tail.len() => tail[ws..].trim_start(),
         _ => tail,
     }
+}
+
+/// Lower-case hex SHA-256 (cache keys and fingerprints).
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Finds speech regions `(start_ms, end_ms)` in 16 kHz mono audio, sorted, non-overlapping.

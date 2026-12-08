@@ -1,11 +1,14 @@
 //! transcript.txt → structured summary (LLM, map-reduce for long meetings) → note.md.
+//!
+//! Map results can be cached ([`MapCache`]): parts closed while recording are summarised
+//! early by [`premap_closed_parts`] and only the rest plus the reduce run at the end.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mr_core::mapreduce::{
-    estimate_tokens, parse_map_result, plan_summary, reduce, MapResult, SummaryPlan,
-    DEFAULT_PART_BUDGET_TOKENS,
+    estimate_tokens, parse_map_result, plan_summary, reduce, split_into_parts, MapResult,
+    SummaryPlan, DEFAULT_PART_BUDGET_TOKENS,
 };
 use mr_core::note::{render_note, MeetingNote};
 use mr_core::prompt::{
@@ -18,7 +21,8 @@ use mr_core::CoreError;
 use serde_json::Value;
 
 use crate::ollama::ChatModel;
-use crate::{AiError, Result};
+use crate::pipeline::write_atomic;
+use crate::{sha256_hex, AiError, Result};
 
 /// Summary used when the transcript has no speech (no LLM call).
 pub const EMPTY_TRANSCRIPT_SUMMARY: &str = "Không ghi nhận được nội dung hội thoại trong bản ghi.";
@@ -43,6 +47,18 @@ pub fn summarize_with(
     model: &mut dyn ChatModel,
     progress: Progress<'_>,
 ) -> Result<MapResult> {
+    summarize_cached(transcript, opts, model, None, progress)
+}
+
+/// [`summarize_with`] that takes map results from `cache` (e.g. computed while recording by
+/// [`premap_closed_parts`]) and stores new ones. The reduce step always runs.
+pub fn summarize_cached(
+    transcript: &str,
+    opts: &SummaryOptions,
+    model: &mut dyn ChatModel,
+    mut cache: Option<&mut dyn MapCache>,
+    progress: Progress<'_>,
+) -> Result<MapResult> {
     if transcript.trim().is_empty() {
         return Ok(MapResult {
             tom_tat: EMPTY_TRANSCRIPT_SUMMARY.into(),
@@ -62,12 +78,9 @@ pub fn summarize_with(
             progress(0, total);
             let mut partials = Vec::with_capacity(parts.len());
             for (i, part) in parts.iter().enumerate() {
-                partials.push(call(
-                    model,
-                    &map_messages_with(part, i + 1, parts.len(), opts),
-                    &schema,
-                    false,
-                )?);
+                let msgs = map_messages_with(part, i + 1, opts);
+                let cache = cache.as_mut().map(|c| &mut **c as &mut dyn MapCache);
+                partials.push(map_call(model, &msgs, &schema, false, cache)?);
                 progress(i as u32 + 1, total);
             }
             let merged = reduce(&partials);
@@ -88,6 +101,99 @@ pub fn summarize_with(
             Ok(result)
         }
     }
+}
+
+/// Map results by prompt, so a part summarised while recording is not summarised again.
+pub trait MapCache {
+    fn get(&self, key: &str) -> Option<MapResult>;
+    fn put(&mut self, key: &str, result: &MapResult) -> Result<()>;
+}
+
+/// [`MapCache`] as one JSON file per key in a folder (`live/map/`).
+#[derive(Debug, Clone)]
+pub struct DirMapCache {
+    dir: PathBuf,
+}
+
+impl DirMapCache {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn file(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("{key}.json"))
+    }
+}
+
+impl MapCache for DirMapCache {
+    fn get(&self, key: &str) -> Option<MapResult> {
+        let json = fs::read_to_string(self.file(key)).ok()?;
+        serde_json::from_str(&json).ok()
+    }
+
+    fn put(&mut self, key: &str, result: &MapResult) -> Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let json = serde_json::to_string(result).map_err(std::io::Error::other)?;
+        write_atomic(&self.file(key), &json)
+    }
+}
+
+/// Cache key of one map call: everything the model sees (name, messages, schema).
+pub fn map_cache_key(model: &str, messages: &[ChatMessage], schema: &Value) -> String {
+    let messages = serde_json::to_string(messages).unwrap_or_default();
+    sha256_hex(format!("{model}\n{messages}\n{schema}").as_bytes())
+}
+
+/// One map call through `cache`. A cache that cannot be written is ignored (it only saves
+/// time).
+fn map_call(
+    model: &mut dyn ChatModel,
+    messages: &[ChatMessage],
+    schema: &Value,
+    last: bool,
+    cache: Option<&mut dyn MapCache>,
+) -> Result<MapResult> {
+    let Some(cache) = cache else {
+        return call(model, messages, schema, last);
+    };
+    let key = map_cache_key(model.model_name(), messages, schema);
+    if let Some(hit) = cache.get(&key) {
+        return Ok(hit);
+    }
+    let result = call(model, messages, schema, last)?;
+    let _ = cache.put(&key, &result);
+    Ok(result)
+}
+
+/// While recording: summarises the parts of `prefix_text` that later lines cannot change (all
+/// but the last, see `split_into_parts`) into `cache`, so the final summary only maps the
+/// rest. `prefix_text` must be the stable transcript prefix as the final summary will see
+/// it (proofread, relabelled with `opts.speakers`). Returns the number of LLM calls; the
+/// last one unloads the model.
+pub fn premap_closed_parts(
+    prefix_text: &str,
+    opts: &SummaryOptions,
+    model: &mut dyn ChatModel,
+    cache: &mut dyn MapCache,
+) -> Result<usize> {
+    let schema = map_result_schema_with(opts);
+    let parts = split_into_parts(prefix_text, DEFAULT_PART_BUDGET_TOKENS);
+    let closed = parts.len().saturating_sub(1);
+    let model_name = model.model_name().to_owned();
+    let todo: Vec<Vec<ChatMessage>> = parts[..closed]
+        .iter()
+        .enumerate()
+        .map(|(i, part)| map_messages_with(part, i + 1, opts))
+        .filter(|msgs| {
+            cache
+                .get(&map_cache_key(&model_name, msgs, &schema))
+                .is_none()
+        })
+        .collect();
+    for (n, msgs) in todo.iter().enumerate() {
+        map_call(model, msgs, &schema, n + 1 == todo.len(), Some(&mut *cache))?;
+    }
+    Ok(todo.len())
 }
 
 /// One LLM call parsed into a [`MapResult`]; retried once if the output is not valid JSON.
@@ -115,15 +221,26 @@ fn call(
 /// `note` supplies title/time/duration; its `summary` is replaced.
 pub fn summarize_meeting(
     dir: &Path,
+    note: MeetingNote,
+    model: &mut dyn ChatModel,
+    progress: Progress<'_>,
+) -> Result<MeetingNote> {
+    summarize_meeting_cached(dir, note, model, None, progress)
+}
+
+/// [`summarize_meeting`] with map results from `cache` (see [`summarize_cached`]).
+pub fn summarize_meeting_cached(
+    dir: &Path,
     mut note: MeetingNote,
     model: &mut dyn ChatModel,
+    cache: Option<&mut dyn MapCache>,
     progress: Progress<'_>,
 ) -> Result<MeetingNote> {
     let transcript = relabel_plain_text(
         &fs::read_to_string(dir.join("transcript.txt"))?,
         &note.options.speakers,
     );
-    note.summary = summarize_with(&transcript, &note.options, model, progress)?;
+    note.summary = summarize_cached(&transcript, &note.options, model, cache, progress)?;
     if note.options.meeting_type.extra_heading().is_none() {
         note.summary.muc_rieng.clear();
     }
@@ -320,5 +437,126 @@ mod tests {
         let md = fs::read_to_string(dir.path().join("note.md")).unwrap();
         assert!(md.contains("## Vướng mắc\n\n- VPN chặn truy cập"), "{md}");
         assert!(md.contains("**Thành phần:** Sơn, Người khác"), "{md}");
+    }
+
+    fn parts_of(t: &str) -> Vec<String> {
+        let SummaryPlan::MapReduce { parts } = plan_summary(t, DEFAULT_PART_BUDGET_TOKENS) else {
+            panic!("expected map-reduce")
+        };
+        parts
+    }
+
+    const REDUCED: &str =
+        r#"{"tom_tat":"Tổng hợp.","quyet_dinh":[],"viec_can_lam":[],"cau_hoi_mo":[],"chu_de":[]}"#;
+
+    #[test]
+    fn cached_map_parts_skip_the_llm_but_reduce_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = DirMapCache::new(dir.path().join("map"));
+        let t = long_transcript();
+        let n = parts_of(&t).len();
+        let mut outputs = vec![OK; n];
+        outputs.push(REDUCED);
+        let mut m = Scripted::new(&outputs);
+        let opts = SummaryOptions::default();
+        summarize_cached(&t, &opts, &mut m, Some(&mut cache), &mut |_, _| {}).unwrap();
+        assert_eq!(m.calls.len(), n + 1);
+
+        let mut m = Scripted::new(&[REDUCED]);
+        let mut seen = Vec::new();
+        let r = summarize_cached(&t, &opts, &mut m, Some(&mut cache), &mut |d, k| {
+            seen.push((d, k))
+        })
+        .unwrap();
+        assert_eq!(r.tom_tat, "Tổng hợp.");
+        assert_eq!(m.calls.len(), 1, "only the reduce call");
+        assert!(m.calls[0].1, "reduce is the last call");
+        assert_eq!(seen.last(), Some(&(n as u32 + 1, n as u32 + 1)));
+    }
+
+    #[test]
+    fn premapped_closed_parts_are_reused_by_the_final_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = DirMapCache::new(dir.path().join("map"));
+        let t = long_transcript();
+        let full_parts = parts_of(&t);
+        // recording is two thirds in
+        let prefix: String = t.lines().take(2_000).map(|l| format!("{l}\n")).collect();
+        let closed = split_into_parts(&prefix, DEFAULT_PART_BUDGET_TOKENS).len() - 1;
+        assert!(closed >= 1 && closed < full_parts.len());
+
+        let opts = SummaryOptions::default();
+        let mut m = Scripted::new(&vec![OK; closed]);
+        assert_eq!(
+            premap_closed_parts(&prefix, &opts, &mut m, &mut cache).unwrap(),
+            closed
+        );
+        assert_eq!(m.calls.len(), closed);
+        assert!(m.calls[..closed - 1].iter().all(|(_, last)| !last));
+        assert!(
+            m.calls[closed - 1].1,
+            "unload the model after a pre-map burst"
+        );
+        // nothing new: no call
+        assert_eq!(
+            premap_closed_parts(&prefix, &opts, &mut m, &mut cache).unwrap(),
+            0
+        );
+
+        let mut outputs = vec![OK; full_parts.len() - closed];
+        outputs.push(REDUCED);
+        let mut m = Scripted::new(&outputs);
+        summarize_cached(&t, &opts, &mut m, Some(&mut cache), &mut |_, _| {}).unwrap();
+        assert_eq!(m.calls.len(), full_parts.len() - closed + 1);
+    }
+
+    #[test]
+    fn speaker_name_change_misses_the_cache() {
+        use mr_core::transcript::{relabel_plain_text, SpeakerNames};
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = DirMapCache::new(dir.path().join("map"));
+        let t = long_transcript();
+        let opts = SummaryOptions::default();
+        let mut m = Scripted::new(&vec![OK; 20]);
+        premap_closed_parts(&t, &opts, &mut m, &mut cache).unwrap();
+
+        let named = SummaryOptions {
+            speakers: SpeakerNames {
+                me: String::new(),
+                others: "Lan".into(),
+            },
+            ..Default::default()
+        };
+        let renamed = relabel_plain_text(&t, &named.speakers);
+        let n = parts_of(&renamed).len();
+        let mut outputs = vec![OK; n];
+        outputs.push(REDUCED);
+        let mut m = Scripted::new(&outputs);
+        summarize_cached(&renamed, &named, &mut m, Some(&mut cache), &mut |_, _| {}).unwrap();
+        assert_eq!(m.calls.len(), n + 1, "every part is mapped again");
+    }
+
+    #[test]
+    fn map_cache_key_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = DirMapCache::new(dir.path().join("map"));
+        let msgs = mr_core::prompt::map_messages("[00:00:01] Tôi: a\n", 1);
+        let schema = map_result_schema_with(&SummaryOptions::default());
+        let k = map_cache_key("qwen", &msgs, &schema);
+        assert_ne!(k, map_cache_key("llama", &msgs, &schema));
+        assert_ne!(
+            k,
+            map_cache_key(
+                "qwen",
+                &mr_core::prompt::map_messages("[00:00:01] Tôi: a\n", 2),
+                &schema
+            )
+        );
+        assert!(cache.get(&k).is_none());
+        let r = parse_map_result(OK).unwrap();
+        cache.put(&k, &r).unwrap();
+        assert_eq!(cache.get(&k), Some(r));
+        fs::write(dir.path().join("map").join(format!("{k}.json")), "{ torn").unwrap();
+        assert!(cache.get(&k).is_none());
     }
 }
