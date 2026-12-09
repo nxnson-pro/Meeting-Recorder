@@ -36,6 +36,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let src = PathBuf::from(args.next().ok_or("meeting_dir")?);
     let work = PathBuf::from(args.next().ok_or("work_dir")?);
     let step_ms: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(5) * 60_000;
+    // STEP_S=20 matches the app's live tick
+    let step_ms = match std::env::var("STEP_S")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        Some(secs) => secs * 1_000,
+        None => step_ms,
+    };
     let home = PathBuf::from(std::env::var("HOME")?);
     let app = home.join("Library/Application Support/vn.local.meetingrecorder");
     let glossary = fs::read_to_string(app.join("settings.json"))

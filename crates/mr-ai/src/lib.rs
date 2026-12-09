@@ -10,6 +10,7 @@ pub mod clip;
 pub mod correct;
 mod error;
 pub mod incremental;
+pub mod level;
 pub mod models;
 pub mod ollama;
 pub mod pipeline;
@@ -30,7 +31,7 @@ use mr_core::transcript::RawSegment;
 /// Revision of what turns whisper output into committed live segments. Bump it whenever
 /// whisper post-processing, hallucination filtering or VAD changes: it is part of
 /// `live/info.json`, so chunks transcribed by an older build are redone.
-pub const PIPELINE_REV: u32 = 2;
+pub const PIPELINE_REV: u32 = 3;
 
 /// Samples per millisecond at 16 kHz.
 pub const SAMPLES_PER_MS: usize = 16;

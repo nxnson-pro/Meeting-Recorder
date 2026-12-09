@@ -31,6 +31,8 @@ pub const BLACKLIST_MAX_DURATION_MS: Millis = 4_000;
 /// longer sentences on trailing silence).
 pub const STRONG_BLACKLIST: &[&str] = &[
     "đăng ký kênh",
+    "đăng kí kênh",
+    "đăng kí cho kênh",
     "subscribe cho kênh",
     "like và subscribe",
     "like share và subscribe",
@@ -54,9 +56,20 @@ pub const OUTRO_PHRASES: &[&str] = &[
     "đăng ký kênh để ủng hộ",
     "ủng hộ kênh của mình",
     "đăng ký cho kênh",
+    "đăng kí cho kênh",
+    "hãy đăng kí kênh",
     "cảm ơn các bạn đã theo dõi",
     "đã theo dõi và hẹn gặp lại",
     "trong những video tiếp theo",
+    "những video tiếp theo",
+    "nhiều video mới",
+    "kênh lalaschool",
+    "nhớ đăng ký kênh",
+    "đăng ký kênh để nhận",
+    "hãy subscribe cho",
+    "thank you so much for joining",
+    "các bạn có thể nhận thêm",
+    "kênh la school",
     "những video mới nhất",
     "nhận thêm những video",
     "video hấp dẫn",
@@ -74,6 +87,15 @@ const OUTRO_CLAUSE_LEAD: usize = 6;
 const MAX_LOOP_BLOCK: usize = 12;
 /// Fewest words worth keeping in front of an outro glued to real speech.
 const MIN_SPEECH_WORDS: usize = 4;
+
+/// A mic segment at least this long with at most [`SPARSE_MAX_WORDS`] words, spoken
+/// slower than one word per [`SPARSE_MS_PER_WORD`], is whisper filling noise or a far-off
+/// echo ("I don't know," over 18 s of a quiet mic), not speech. Only whisper's own
+/// segments are judged: it never makes one longer than [`SPARSE_MAX_DURATION_MS`].
+const SPARSE_MIN_DURATION_MS: Millis = 15_000;
+const SPARSE_MAX_DURATION_MS: Millis = 30_000;
+const SPARSE_MAX_WORDS: usize = 6;
+const SPARSE_MS_PER_WORD: Millis = 2_500;
 
 /// Upper bound for [`STRONG_BLACKLIST`] matches.
 pub const STRONG_BLACKLIST_MAX_DURATION_MS: Millis = 15_000;
@@ -144,7 +166,18 @@ pub fn filter_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
         .filter_map(|(s, k)| (k && !is_blacklisted(&s)).then_some(s))
         .filter_map(collapse_loops)
         .filter_map(strip_outro_sentences)
+        .filter(|s| !is_sparse(s))
         .collect()
+}
+
+/// A few words stretched over a long mic segment (see [`SPARSE_MIN_DURATION_MS`]).
+fn is_sparse(segment: &Segment) -> bool {
+    let duration = segment.end_ms.saturating_sub(segment.start_ms);
+    let words = segment.text.split_whitespace().count();
+    segment.speaker == Speaker::Me
+        && (SPARSE_MIN_DURATION_MS..=SPARSE_MAX_DURATION_MS).contains(&duration)
+        && words <= SPARSE_MAX_WORDS
+        && (words as Millis).saturating_mul(SPARSE_MS_PER_WORD) < duration
 }
 
 /// Whisper loops inside one segment too: the same word ("cái... cái... cái...") or the
@@ -573,5 +606,63 @@ mod tests {
             "Mình chốt lại nhé chốt lại nhé chốt lại nhé chốt lại nhé chốt lại nhé là thứ hai deploy",
         )]);
         assert_eq!(texts(&kept), ["Mình chốt lại nhé là thứ hai deploy"]);
+    }
+
+    fn span(sp: Speaker, start: Millis, end: Millis, t: &str) -> Segment {
+        Segment {
+            speaker: sp,
+            start_ms: start,
+            end_ms: end,
+            text: t.into(),
+        }
+    }
+
+    #[test]
+    fn outros_seen_on_a_quiet_mic_are_dropped() {
+        for text in [
+            "Các bạn hãy đăng kí cho kênh lalaschool.",
+            "Các bạn hãy đoàn ký kênh La School Để không bảo lỡ nhé",
+            "Các bạn có thể tạo ra những video tiếp theo, để tạo ra những video tiếp theo.",
+            "Các bạn có thể nhận thêm nhiều video mới nhé.",
+            "Các bạn có thể nhớ đăng ký kênh để nhận thêm.",
+            "Hãy subscribe cho kê nghe Gõ Để khône",
+            "DEMOCRATIC SCREEPT: Thank you so much for joining us today.",
+            "Các bạn có thể nhận thêm những bài hát của cơ hội,",
+            "Các bạn có thể nhận thêm video đi xem.",
+        ] {
+            let out = filter_hallucinations(vec![span(Speaker::Me, 0, 30_000, text)]);
+            assert!(out.is_empty(), "{text} -> {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_few_words_over_a_long_segment_are_dropped() {
+        let out = filter_hallucinations(vec![
+            span(Speaker::Me, 0, 18_000, "I don't know,"),
+            span(Speaker::Me, 20_000, 50_000, "I don't know, I don't know."),
+        ]);
+        assert!(out.is_empty(), "{out:?}");
+        // the other side's track and joined (non-whisper) spans are not judged
+        let kept = vec![
+            span(Speaker::Others, 0, 18_000, "Ok anh"),
+            span(Speaker::Me, 20_000, 60_000, "Dạ. Ok anh."),
+        ];
+        assert_eq!(filter_hallucinations(kept.clone()), kept);
+    }
+
+    #[test]
+    fn short_or_dense_replies_are_kept() {
+        let input = vec![
+            span(Speaker::Me, 0, 1_000, "Dạ"),
+            span(Speaker::Me, 2_000, 14_000, "Dạ đúng rồi anh"),
+            span(
+                Speaker::Me,
+                10_000,
+                30_000,
+                "dạ cái này cái này để em đi confirm, đi check thật nha",
+            ),
+            span(Speaker::Others, 40_000, 52_000, "Ôi, à, lòng nhanh đấy"),
+        ];
+        assert_eq!(filter_hallucinations(input.clone()), input);
     }
 }

@@ -1,7 +1,8 @@
 //! Meeting folder (mic.wav + system.wav) → transcript.json / .txt / .srt.
 //!
 //! Per track: VAD → chunks (≤ 90 s, cut in silence) → whisper per chunk → trim hard-split
-//! overlaps → absolute times (+ sync offset for the system track). Then: merge both tracks,
+//! overlaps → absolute times (+ sync offset for the system track). Then: keep the mic
+//! segments where the user's own voice is heard ([`crate::level`]), merge both tracks,
 //! drop whisper hallucinations, drop mic echoes of the system track, coalesce, write files.
 
 use std::fs;
@@ -69,7 +70,7 @@ pub fn transcribe_tracks(
     let mut plans = Vec::new();
     let mut duration_ms: Millis = 0;
     for track in present {
-        let pcm = read_wav_16k_mono(track.path)?;
+        let pcm = read_track(track)?;
         let total_ms = (pcm.len() / SAMPLES_PER_MS) as Millis;
         duration_ms = duration_ms.max(total_ms);
         let voiced = vad.voiced_regions(&pcm)?;
@@ -87,7 +88,7 @@ pub fn transcribe_tracks(
         if chunks.is_empty() {
             continue;
         }
-        let pcm = read_wav_16k_mono(track.path)?;
+        let pcm = read_track(track)?;
         let mut previous = String::new();
         for (i, chunk) in chunks.iter().enumerate() {
             let raw = transcribe_chunk(transcriber, &pcm, 0, chunks, i, &previous)?;
@@ -102,12 +103,34 @@ pub fn transcribe_tracks(
         }
     }
 
+    let mic = match (
+        track_of(tracks, Speaker::Me),
+        track_of(tracks, Speaker::Others),
+    ) {
+        (Some(m), Some(o)) => {
+            crate::level::own_voice_only(mic, m.path, m.offset_ms, o.path, o.offset_ms)?
+        }
+        _ => mic,
+    };
     let segments = finish_segments(mic, others);
     Ok(TranscriptOutput {
         segments,
         chunks_total,
         duration_ms,
     })
+}
+
+fn track_of<'a>(tracks: &'a [Track<'a>], speaker: Speaker) -> Option<&'a Track<'a>> {
+    tracks.iter().find(|t| t.speaker == speaker)
+}
+
+/// Samples of `track`; the mic is raised to speech level (see [`crate::level`]).
+fn read_track(track: &Track<'_>) -> Result<Vec<f32>> {
+    let mut pcm = read_wav_16k_mono(track.path)?;
+    if track.speaker == Speaker::Me {
+        crate::level::boost_quiet_speech(&mut pcm);
+    }
+    Ok(pcm)
 }
 
 /// whisper on `chunks[index]` (track-absolute) of `pcm`, which starts at `pcm_start_ms` on the

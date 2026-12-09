@@ -294,7 +294,10 @@ fn plan_track(
         CloseMode::Final => available,
     };
     let wav = live.wav(speaker);
-    let pcm = read_wav_16k_mono_range(&wav, window_start, window_end, wav_state(mode))?;
+    let mut pcm = read_wav_16k_mono_range(&wav, window_start, window_end, wav_state(mode))?;
+    if speaker == Speaker::Me {
+        crate::level::boost_quiet_speech(&mut pcm);
+    }
     let voiced: Vec<(Millis, Millis)> = vad
         .voiced_regions(&pcm)?
         .into_iter()
@@ -427,7 +430,10 @@ pub fn transcribe_meeting_incremental(
     for planned in plans.iter().filter(|p| !p.plan.chunks.is_empty()) {
         let wav = live.wav(planned.speaker);
         let (from, to) = (planned.window_start, planned.window_end);
-        let pcm = read_wav_16k_mono_range(&wav, from, to, WavState::Finished)?;
+        let mut pcm = read_wav_16k_mono_range(&wav, from, to, WavState::Finished)?;
+        if planned.speaker == Speaker::Me {
+            crate::level::boost_quiet_speech(&mut pcm);
+        }
         run_planned(live, planned, &pcm, transcriber, &|| false, &mut || {
             done += 1;
             progress(done, chunks_total);
@@ -462,6 +468,13 @@ fn present_tracks(live: &LiveDir) -> Result<Vec<Speaker>> {
 /// Both tracks' committed lines placed and finished like the batch pass.
 fn transcript_from_lines(live: &LiveDir, sync_offset_ms: i64) -> Result<Vec<Segment>> {
     let mic = segments_from_lines(&live.lines(Speaker::Me)?, Speaker::Me, 0);
+    let mic = crate::level::own_voice_only(
+        mic,
+        &live.wav(Speaker::Me),
+        0,
+        &live.wav(Speaker::Others),
+        sync_offset_ms,
+    )?;
     let others = segments_from_lines(
         &live.lines(Speaker::Others)?,
         Speaker::Others,
